@@ -25,7 +25,7 @@ cd C:\Tools            # albo dowolny folder na aplikację
 git clone https://github.com/Wojtex28/GetYourVidTogether.git
 ```
 
-Repo jest prywatne – przy pierwszym klonowaniu Git otworzy przeglądarkę z logowaniem do GitHuba.
+Jeśli repo jest prywatne, przy pierwszym klonowaniu Git otworzy przeglądarkę z logowaniem do GitHuba.
 
 ## Uruchamianie
 
@@ -37,7 +37,11 @@ potem otworzy się karta przeglądarki z panelem. Zamknięcie czarnego okna wył
 Dwuklik w **`update.bat`** (robi `git pull` + `uv sync`), potem `start.bat`.
 Twoje ustawienia i wyniki skanów są poza repo, więc aktualizacja ich nie ruszy.
 
-Powrót do starszej wersji: `git checkout v0.1` (lista wersji: `git tag`), powrót do najnowszej: `git checkout main`.
+Jak powstają nowe wersje: każda trafia na osobną gałąź `claude/vX.Y` jako pull request do `main`.
+Klikasz **Merge** na GitHubie, potem `update.bat` – i testujesz.
+
+Powrót do starszej wersji: `git log --oneline` pokaże listę zmian, `git checkout <hash>` cofa,
+`git checkout main` wraca do najnowszej.
 
 ## Ustawienia
 
