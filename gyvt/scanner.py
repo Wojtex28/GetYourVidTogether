@@ -12,14 +12,18 @@ from typing import Any
 
 from . import analyzer
 from .db import Database
+from .encoding import ROOT_OUTPUT_NAME, STAGING_DIR_NAME, resolve_output_dir
 from .ffmpeg import ProbeError, find_binaries, probe, summarize
 
 log = logging.getLogger("gyvt.scan")
 
 
 def walk_videos(root: str, extensions: set[str], skip_dirs: set[str],
-                cancel: threading.Event) -> list[str]:
+                cancel: threading.Event, skip_paths: set[str] | None = None) -> list[str]:
+    """skip_dirs – nazwy folderów do pominięcia; skip_paths – pełne ścieżki (np. foldery docelowe,
+    żeby wyniki kompresji nie wracały do raportu jako "nowe nagrania")."""
     found: list[str] = []
+    skip_paths = skip_paths or set()
     stack = [root]
     while stack and not cancel.is_set():
         current = stack.pop()
@@ -28,7 +32,8 @@ def walk_videos(root: str, extensions: set[str], skip_dirs: set[str],
                 for entry in it:
                     try:
                         if entry.is_dir(follow_symlinks=False):
-                            if entry.name.lower() not in skip_dirs and not entry.name.startswith("."):
+                            if (entry.name.lower() not in skip_dirs and not entry.name.startswith(".")
+                                    and os.path.normcase(os.path.abspath(entry.path)) not in skip_paths):
                                 stack.append(entry.path)
                         elif entry.is_file() and os.path.splitext(entry.name)[1].lower() in extensions:
                             found.append(entry.path)
@@ -50,6 +55,9 @@ class Scanner:
         self._thread: threading.Thread | None = None
         self._cancel = threading.Event()
         self._state: dict[str, Any] = {"running": False}
+
+    def _calibration(self) -> dict | None:
+        return self.db.get_settings().get("calibration")
 
     def status(self) -> dict[str, Any]:
         with self._lock:
@@ -106,7 +114,10 @@ class Scanner:
         root_id = self.db.upsert_root(root)
         self._update(root_id=root_id)
 
-        paths = walk_videos(root, extensions, skip_dirs, self._cancel)
+        skip_dirs |= {STAGING_DIR_NAME.lower(), ROOT_OUTPUT_NAME.lower()}
+        skip_paths = {os.path.normcase(os.path.abspath(resolve_output_dir(r["path"], r.get("output_dir"))))
+                      for r in self.db.list_roots()}
+        paths = walk_videos(root, extensions, skip_dirs, self._cancel, skip_paths)
         if self._cancel.is_set():
             return
         self._update(total=len(paths), phase="probing")
@@ -152,7 +163,7 @@ class Scanner:
             # Pliki odczytane wcześniej analizujemy ponownie z zapisanych danych –
             # dzięki temu zmiana progów w configu działa bez ponownego czytania dysku.
             self.db.update_analysis([
-                (fid, analyzer.analyze(info, size, self.cfg))
+                (fid, analyzer.analyze(info, size, self.cfg, self._calibration()))
                 for fid, size, info in self.db.infos_for_root(root_id)
             ])
             self.db.touch_root(root_id)
@@ -167,7 +178,7 @@ class Scanner:
         try:
             raw = probe(ffprobe, path)
             info = summarize(raw, st.st_size)
-            result = analyzer.analyze(info, st.st_size, self.cfg)
+            result = analyzer.analyze(info, st.st_size, self.cfg, self._calibration())
             row.update({
                 "probe_ok": 1, "probe_error": None,
                 "info_json": json.dumps(info), "probe_json": json.dumps(raw),

@@ -92,6 +92,21 @@ MIGRATIONS: list[str] = [
     ALTER TABLE files ADD COLUMN sample_encoder TEXT;
     ALTER TABLE files ADD COLUMN sample_quality TEXT;
     """,
+    # v3 – folder docelowy, format pliku, weryfikacja
+    """
+    ALTER TABLE roots ADD COLUMN output_dir TEXT;
+    ALTER TABLE jobs ADD COLUMN container TEXT;
+    ALTER TABLE jobs ADD COLUMN verify_status TEXT;
+    ALTER TABLE jobs ADD COLUMN verify_error TEXT;
+    ALTER TABLE jobs ADD COLUMN verified_at REAL;
+    ALTER TABLE jobs ADD COLUMN target_job_id INTEGER;
+    CREATE INDEX jobs_kind_status ON jobs(kind, status, position);
+    """,
+    # v4 – kompletowanie archiwum: kopie oryginałów i przenoszenie wyników z v0.2
+    """
+    ALTER TABLE jobs ADD COLUMN source_path TEXT;
+    CREATE INDEX jobs_file_kind ON jobs(file_id, kind);
+    """,
 ]
 
 JOB_ACTIVE = ("queued", "running")
@@ -103,12 +118,15 @@ LIST_COLUMNS = (
     "f.est_saving, f.recommendation, f.reason, f.notes_json, f.selected, "
     "f.sample_est_size, f.sample_fps, f.sample_at, f.sample_encoder, f.sample_quality, "
     "j.id AS job_id, j.status AS job_status, j.output_path AS job_output, j.out_size AS job_out_size, "
-    "j.error AS job_error, s.status AS sample_status"
+    "j.error AS job_error, j.verify_status, j.verify_error, j.container AS job_container, "
+    "s.status AS sample_status, "
+    "c.kind AS archive_kind, c.status AS archive_status, c.output_path AS archive_output, c.error AS archive_error"
 )
 # Ostatnie zadanie kodowania i próbki dla każdego pliku.
 LIST_JOINS = (
     " LEFT JOIN jobs j ON j.id = (SELECT MAX(id) FROM jobs WHERE file_id = f.id AND kind = 'encode')"
     " LEFT JOIN jobs s ON s.id = (SELECT MAX(id) FROM jobs WHERE file_id = f.id AND kind = 'sample')"
+    " LEFT JOIN jobs c ON c.id = (SELECT MAX(id) FROM jobs WHERE file_id = f.id AND kind IN ('copy','move'))"
 )
 
 
@@ -147,12 +165,22 @@ class Database:
     def list_roots(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                """SELECT r.id, r.path, r.last_scan_at, COUNT(f.id) AS files,
+                """SELECT r.id, r.path, r.last_scan_at, r.output_dir, COUNT(f.id) AS files,
                           COALESCE(SUM(f.size), 0) AS size
                    FROM roots r LEFT JOIN files f ON f.root_id = r.id
                    GROUP BY r.id ORDER BY r.last_scan_at DESC NULLS LAST"""
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def set_root_output(self, root_id: int, output_dir: str | None) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE roots SET output_dir=? WHERE id=?", (output_dir, root_id))
+            self._conn.commit()
+
+    def get_root(self, root_id: int) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM roots WHERE id=?", (root_id,)).fetchone()
+        return dict(row) if row else None
 
     def delete_root(self, root_id: int) -> None:
         with self._lock:
@@ -246,8 +274,8 @@ class Database:
         """Wszystko, czego worker potrzebuje do zakodowania pliku."""
         with self._lock:
             row = self._conn.execute(
-                """SELECT f.id, f.path, f.rel_path, f.size, f.duration, f.info_json, f.probe_json,
-                          f.recommendation, r.path AS root
+                """SELECT f.id, f.path, f.rel_path, f.size, f.mtime, f.duration, f.info_json, f.probe_json,
+                          f.recommendation, r.path AS root, r.id AS root_id, r.output_dir
                    FROM files f JOIN roots r ON r.id = f.root_id WHERE f.id=?""", (file_id,)
             ).fetchone()
         if not row:
@@ -290,19 +318,44 @@ class Database:
             pos = self._conn.execute("SELECT COALESCE(MAX(position), 0) FROM jobs").fetchone()[0]
             for fid in file_ids:
                 ok = self._conn.execute("SELECT probe_ok FROM files WHERE id=?", (fid,)).fetchone()
-                if not ok or not ok[0]:
+                # Kopia bez zmian działa też dla plików, których ffprobe nie odczytał.
+                if not ok or (not ok[0] and kind != "copy"):
                     skipped += 1
                     continue
                 last = self._conn.execute(
                     "SELECT status FROM jobs WHERE file_id=? AND kind=? ORDER BY id DESC LIMIT 1",
                     (fid, kind)).fetchone()
-                if last and (last[0] in JOB_ACTIVE or (last[0] == "done" and kind == "encode" and not force)):
+                if last and (last[0] in JOB_ACTIVE or (last[0] == "done" and kind in ("encode", "copy", "move")
+                                                      and not force)):
                     skipped += 1
                     continue
+                target = None
+                source = None
+                if kind == "move":
+                    # Przenosimy zweryfikowany wynik ostatniego kodowania (np. z _gyvt_staging z v0.2).
+                    enc = self._conn.execute(
+                        "SELECT id, output_path FROM jobs WHERE file_id=? AND kind='encode' AND status='done' "
+                        "AND verify_status='passed' ORDER BY id DESC LIMIT 1", (fid,)).fetchone()
+                    if not enc:
+                        skipped += 1
+                        continue
+                    target, source = enc[0], enc[1]
+                if kind == "verify":
+                    # Weryfikujemy wynik ostatniego udanego kodowania tego pliku.
+                    enc = self._conn.execute(
+                        "SELECT id FROM jobs WHERE file_id=? AND kind='encode' AND status='done' "
+                        "ORDER BY id DESC LIMIT 1", (fid,)).fetchone()
+                    busy = self._conn.execute(
+                        "SELECT 1 FROM jobs WHERE file_id=? AND kind='encode' AND status IN ('queued','running')",
+                        (fid,)).fetchone()
+                    if not enc or busy:
+                        skipped += 1
+                        continue
+                    target = enc[0]
                 pos += 1
                 self._conn.execute(
-                    "INSERT INTO jobs(file_id, kind, status, position, created_at) VALUES (?,?,?,?,?)",
-                    (fid, kind, "queued", pos, now))
+                    "INSERT INTO jobs(file_id, kind, status, position, created_at, target_job_id, source_path) "
+                    "VALUES (?,?,?,?,?,?,?)", (fid, kind, "queued", pos, now, target, source))
                 added += 1
             self._conn.commit()
         return {"added": added, "skipped": skipped}
@@ -315,9 +368,25 @@ class Database:
             ).fetchone()
             if not row and include_encodes:
                 row = self._conn.execute(
-                    "SELECT * FROM jobs WHERE status='queued' AND kind='encode' ORDER BY position LIMIT 1"
+                    "SELECT * FROM jobs WHERE status='queued' AND kind IN ('encode','verify','copy','move') "
+                    "ORDER BY position LIMIT 1"
                 ).fetchone()
         return dict(row) if row else None
+
+    def claim_next_job(self, include_encodes: bool) -> dict | None:
+        """Jak next_job, ale od razu oznacza zadanie jako 'running' – przy kilku równoległych
+        stanowiskach dwa nie mogą wziąć tego samego pliku."""
+        with self._lock:
+            job = self.next_job(include_encodes)
+            if job is None:
+                return None
+            cur = self._conn.execute("UPDATE jobs SET status='running', started_at=? WHERE id=? AND status='queued'",
+                                     (time.time(), job["id"]))
+            self._conn.commit()
+            if cur.rowcount != 1:
+                return None
+            job["status"] = "running"
+            return job
 
     def update_job(self, job_id: int, **fields: Any) -> None:
         if not fields:
@@ -347,23 +416,30 @@ class Database:
             self._conn.commit()
         return [dict(r) for r in rows]
 
-    def list_jobs(self, limit_finished: int = 200) -> list[dict]:
+    def list_jobs(self, limit_queued: int = 100, limit_finished: int = 100) -> dict[str, Any]:
+        """Bieżące + pierwsze N oczekujących + ostatnie N zakończonych. Przy tysiącach plików
+        w kolejce nie ma sensu wysyłać (i rysować) wszystkiego co sekundę."""
         base = ("SELECT j.*, f.rel_path, f.path AS source_path, f.size AS source_size, f.duration, "
                 "f.est_size, f.sample_est_size, r.path AS root FROM jobs j "
                 "JOIN files f ON f.id = j.file_id JOIN roots r ON r.id = f.root_id ")
         with self._lock:
-            active = self._conn.execute(
-                base + "WHERE j.status IN ('queued','running') ORDER BY j.status='running' DESC, "
-                       "j.kind='sample' DESC, j.position").fetchall()
+            running = self._conn.execute(base + "WHERE j.status='running'").fetchall()
+            queued = self._conn.execute(
+                base + "WHERE j.status='queued' ORDER BY j.kind='sample' DESC, j.position LIMIT ?",
+                (limit_queued,)).fetchall()
+            queued_total = self._conn.execute("SELECT COUNT(*) FROM jobs WHERE status='queued'").fetchone()[0]
             finished = self._conn.execute(
                 base + "WHERE j.status NOT IN ('queued','running') ORDER BY j.finished_at DESC LIMIT ?",
                 (limit_finished,)).fetchall()
+            finished_total = self._conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE status NOT IN ('queued','running')").fetchone()[0]
         out = []
-        for r in [*active, *finished]:
+        for r in [*running, *queued, *finished]:
             d = dict(r)
             d["notes"] = json.loads(d.pop("notes_json") or "[]")
+            d.pop("command", None)
             out.append(d)
-        return out
+        return {"jobs": out, "queued_total": queued_total, "finished_total": finished_total}
 
     def queue_stats(self) -> dict[str, Any]:
         with self._lock:
@@ -378,11 +454,17 @@ class Database:
                    FROM (SELECT media_duration, finished_at, started_at FROM jobs
                          WHERE kind='encode' AND status='done' AND media_duration > 0
                          ORDER BY finished_at DESC LIMIT 20)""").fetchone()
+            verify = {r[0] or "none": r[1] for r in self._conn.execute(
+                "SELECT verify_status, COUNT(*) FROM jobs WHERE kind='encode' AND status='done' "
+                "GROUP BY verify_status").fetchall()}
             saved = self._conn.execute(
                 """SELECT COALESCE(SUM(f.size), 0), COALESCE(SUM(j.out_size), 0) FROM jobs j
                    JOIN files f ON f.id=j.file_id WHERE j.kind='encode' AND j.status='done'""").fetchone()
         return {
             "counts": counts,
+            "verified": verify.get("passed", 0),
+            "unverified": verify.get("none", 0),
+            "verify_failed": verify.get("failed", 0),
             "remaining_duration": remaining[0],
             "remaining_size": remaining[1],
             "avg_speed": perf[0] / perf[1] if perf[1] > 0 else None,
@@ -391,11 +473,36 @@ class Database:
         }
 
     def clear_finished(self) -> int:
-        """Usuwa z listy zadania przerwane/z błędem i wszystkie próbki. Zakodowane zostają –
-        to one mówią, który plik jest już w _gyvt_staging."""
+        """Usuwa z listy zadania przerwane/z błędem, próbki i zakończone weryfikacje.
+        Zakodowane zostają – to one mówią, który plik ma już wynik w folderze docelowym."""
         with self._lock:
             cur = self._conn.execute(
                 "DELETE FROM jobs WHERE status IN ('failed','cancelled') "
-                "OR (kind='sample' AND status='done')")
+                "OR (kind IN ('sample','verify') AND status='done')")
+            # Zakończone kopie/przeniesienia zostają – mówią, co już jest w folderze docelowym.
             self._conn.commit()
             return cur.rowcount
+
+    def unverified_file_ids(self, root_id: int | None = None) -> list[int]:
+        """Pliki, których ostatnie udane kodowanie nie przeszło jeszcze weryfikacji (np. z v0.2)."""
+        sql = ("SELECT j.file_id FROM jobs j JOIN files f ON f.id=j.file_id "
+               "WHERE j.kind='encode' AND j.status='done' AND j.verify_status IS NULL "
+               "AND j.id = (SELECT MAX(id) FROM jobs WHERE file_id=j.file_id AND kind='encode')")
+        args: tuple = ()
+        if root_id is not None:
+            sql += " AND f.root_id=?"
+            args = (root_id,)
+        with self._lock:
+            return [r[0] for r in self._conn.execute(sql, args).fetchall()]
+
+    def output_dirs(self) -> list[str]:
+        with self._lock:
+            return [r[0] for r in self._conn.execute(
+                "SELECT output_dir FROM roots WHERE output_dir IS NOT NULL").fetchall()]
+
+    def latest_job(self, file_id: int, kinds: tuple[str, ...]) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT * FROM jobs WHERE file_id=? AND kind IN ({','.join('?' * len(kinds))}) "
+                "ORDER BY id DESC LIMIT 1", (file_id, *kinds)).fetchone()
+        return dict(row) if row else None

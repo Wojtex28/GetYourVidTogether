@@ -14,12 +14,14 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__
+import threading
+
+from . import __version__, analyzer, archive, calibration
 from .config import DATA_DIR, load_config
 from .db import Database
 from .diagnostics import Diagnostics
 from .encode_queue import EncodeQueue
-from .encoding import STAGING_DIR_NAME
+from .encoding import STAGING_DIR_NAME, default_output_dir, is_inside, resolve_output_dir, same_file
 from .scanner import Scanner
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -30,6 +32,38 @@ db = Database(DATA_DIR / "gyvt.sqlite3")
 scanner = Scanner(db, cfg)
 diagnostics = Diagnostics(cfg, DATA_DIR / "diagnostics.json")
 encode_queue = EncodeQueue(db, cfg, diagnostics, SAMPLES_DIR)
+
+_calib_lock = threading.Lock()
+_calib_counter = {"n": 0}
+
+
+def recalibrate() -> dict:
+    """Przelicza kalibrację dla obecnego enkodera i jakości, potem szacunki wszystkich plików."""
+    with _calib_lock:
+        encoder = encode_queue.resolve_encoder()[0] or ""
+        quality = encode_queue.settings()["quality"]
+        calib = calibration.compute(calibration.rows_from_db(db, encoder, quality), encoder, quality)
+        old = db.get_settings().get("calibration") or {}
+        db.set_settings({"calibration": calib})
+        if old.get("buckets") == calib["buckets"] and old.get("encoder") == encoder and old.get("quality") == quality:
+            return calib  # nic się nie zmieniło w szacunkach
+        changed: list[int] = []
+        for r in db.list_roots():
+            updates = [(fid, analyzer.analyze(info, size, cfg, calib)) for fid, size, info in db.infos_for_root(r["id"])]
+            db.update_analysis(updates)
+            changed += [fid for fid, _ in updates]
+        encode_queue.mark_changed(*changed)
+        return calib
+
+
+def _after_encode() -> None:
+    # Na początku przeliczaj po każdym pliku (szybko łapiemy kalibrację), potem co 5.
+    _calib_counter["n"] += 1
+    if _calib_counter["n"] <= 10 or _calib_counter["n"] % 5 == 0:
+        threading.Thread(target=recalibrate, daemon=True).start()
+
+
+encode_queue.on_encode_done = _after_encode
 
 app = FastAPI(title="GetYourVidTogether", version=__version__)
 
@@ -55,6 +89,18 @@ class SettingsRequest(BaseModel):
     encoder: str | None = None
     quality: str | None = None
     low_priority: bool | None = None
+    container: str | None = None
+    verify_mode: str | None = None
+    parallel: str | int | None = None
+    after_queue: str | None = None
+
+
+class CompleteRequest(BaseModel):
+    include_pending: bool = False  # pliki jeszcze nieskompresowane: skopiować oryginał zamiast czekać
+
+
+class OutputRequest(BaseModel):
+    path: str | None = None  # puste = domyślny folder obok
 
 
 # ------------------------------------------------------------------ general
@@ -89,20 +135,15 @@ def pick_folder(initial: str = ""):
     return {"path": res.stdout.strip() or None}
 
 
-def _inside(path: str, base: str) -> bool:
-    p, b = os.path.normcase(os.path.normpath(path)), os.path.normcase(os.path.normpath(base))
-    try:
-        return os.path.commonpath([p, b]) == b
-    except ValueError:  # różne dyski na Windows
-        return False
-
-
 def _allowed_path(path: str) -> bool:
-    """Otwierać pozwalamy tylko to, co aplikacja zna: próbki i zawartość zeskanowanych folderów
-    (razem z ich _gyvt_staging) – nie dowolne ścieżki podesłane z zewnątrz."""
-    if _inside(path, str(SAMPLES_DIR)):
+    """Otwierać pozwalamy tylko to, co aplikacja zna: próbki, zeskanowane foldery i ich foldery
+    docelowe – nie dowolne ścieżki podesłane z zewnątrz."""
+    if is_inside(path, SAMPLES_DIR):
         return True
-    return any(_inside(path, r["path"]) for r in db.list_roots())
+    for r in db.list_roots():
+        if is_inside(path, r["path"]) or is_inside(path, resolve_output_dir(r["path"], r.get("output_dir"))):
+            return True
+    return False
 
 
 @app.post("/api/open-file")
@@ -141,9 +182,33 @@ def open_folder(path: str):
 def roots():
     out = []
     for r in db.list_roots():
-        staging = os.path.join(r["path"], STAGING_DIR_NAME)
-        out.append({**r, "staging": staging, "staging_exists": os.path.isdir(staging)})
+        output = resolve_output_dir(r["path"], r.get("output_dir"))
+        legacy = os.path.join(r["path"], STAGING_DIR_NAME)
+        out.append({**r, "output": output, "output_is_default": not r.get("output_dir"),
+                    "output_exists": os.path.isdir(output),
+                    "legacy_staging": legacy if os.path.isdir(legacy) else None})
     return out
+
+
+@app.put("/api/roots/{root_id}/output")
+def set_output(root_id: int, req: OutputRequest):
+    """Ustawia folder docelowy dla zeskanowanego folderu. Nie może być nim sam folder z oryginałami."""
+    root = db.get_root(root_id)
+    if not root:
+        raise HTTPException(404, "Nie ma takiego folderu")
+    path = (req.path or "").strip().strip('"')
+    if not path:
+        db.set_root_output(root_id, None)
+        return {"output": default_output_dir(root["path"])}
+    path = os.path.normpath(path)
+    if not os.path.isabs(path):
+        raise HTTPException(400, "Podaj pełną ścieżkę, np. D:\\Archiwum")
+    if same_file(path, root["path"]):
+        raise HTTPException(400, "Folder docelowy nie może być folderem z oryginałami")
+    if is_inside(root["path"], path):
+        raise HTTPException(400, "Folder docelowy nie może zawierać folderu z oryginałami")
+    db.set_root_output(root_id, path)
+    return {"output": path}
 
 
 @app.delete("/api/roots/{root_id}")
@@ -156,7 +221,10 @@ def forget_root(root_id: int):
 
 
 @app.get("/api/files")
-def files(root_id: int | None = None):
+def files(root_id: int | None = None, ids: str | None = None):
+    if ids is not None:
+        id_list = [int(x) for x in ids.split(",") if x.strip().isdigit()]
+        return db.list_files(file_ids=id_list) if id_list else []
     return db.list_files(root_id)
 
 
@@ -229,16 +297,32 @@ def scan_cancel():
 
 # ------------------------------------------------------------------ queue
 @app.get("/api/queue")
-def queue_status():
-    return {**encode_queue.status(), "jobs": db.list_jobs()}
+def queue_status(since: float | None = None):
+    out = {**encode_queue.status(), **db.list_jobs()}
+    calib = db.get_settings().get("calibration") or {}
+    out["calibration"] = {"encoder": calib.get("encoder"), "quality": calib.get("quality"),
+                          "buckets": calib.get("buckets") or {}, "counts": calib.get("counts") or {},
+                          "min_samples": calibration.MIN_SAMPLES}
+    if since is not None:
+        out["changed_files"] = encode_queue.changes_since(since)
+    return out
 
 
 @app.post("/api/queue/add")
 def queue_add(req: QueueAddRequest):
-    if req.kind not in ("encode", "sample"):
+    if req.kind not in ("encode", "sample", "verify"):
         raise HTTPException(400, "Nieznany rodzaj zadania")
     res = db.add_jobs(req.file_ids, req.kind, req.force)
-    encode_queue.notify_added()
+    encode_queue.notify_added(req.file_ids)
+    return res
+
+
+@app.post("/api/queue/verify-unverified")
+def queue_verify_unverified(root_id: int | None = None):
+    """Dodaje weryfikację dla wszystkich plików zakodowanych bez niej (np. w v0.2)."""
+    ids = db.unverified_file_ids(root_id)
+    res = db.add_jobs(ids, "verify")
+    encode_queue.notify_added(ids)
     return res
 
 
@@ -284,17 +368,90 @@ def get_settings():
 
 @app.put("/api/settings")
 def put_settings(req: SettingsRequest):
+    values = req.model_dump(exclude_none=True)
     try:
-        return encode_queue.update_settings(req.model_dump(exclude_none=True))
+        result = encode_queue.update_settings(values)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    if "encoder" in values or "quality" in values:
+        threading.Thread(target=recalibrate, daemon=True).start()  # szacunki dla nowych ustawień
+    return result
+
+
+@app.post("/api/power/cancel")
+def power_cancel():
+    encode_queue.cancel_power_action()
+    return {"ok": True}
 
 
 @app.get("/api/samples/{file_id}")
 def sample_files(file_id: int):
-    enc = SAMPLES_DIR / f"sample_{file_id}.mkv"
+    enc = next((p for p in SAMPLES_DIR.glob(f"sample_{file_id}.*") if ".gyvt-part" not in p.name), None)
     orig = SAMPLES_DIR / f"sample_{file_id}_oryginal.mkv"
-    return {"encoded": str(enc) if enc.exists() else None, "original": str(orig) if orig.exists() else None}
+    return {"encoded": str(enc) if enc else None, "original": str(orig) if orig.exists() else None}
+
+
+# ------------------------------------------------------------------ archive
+def _root_or_404(root_id: int) -> dict:
+    root = db.get_root(root_id)
+    if not root:
+        raise HTTPException(404, "Nie ma takiego folderu")
+    return root
+
+
+@app.get("/api/archive/{root_id}")
+def archive_plan(root_id: int):
+    root = _root_or_404(root_id)
+    return archive.plan(root, db.list_files(root_id))
+
+
+@app.post("/api/archive/{root_id}/complete")
+def archive_complete(root_id: int, req: CompleteRequest):
+    """Dodaje do kolejki wszystko, czego brakuje do kompletnego archiwum."""
+    root = _root_or_404(root_id)
+    p = archive.plan(root, db.list_files(root_id))
+    by_state: dict[str, list[int]] = {}
+    for fid, st in p["per_file"].items():
+        by_state.setdefault(st, []).append(int(fid))
+    copy_ids = by_state.get("to_copy", []) + (by_state.get("pending", []) if req.include_pending else [])
+    res = {
+        "copy": db.add_jobs(copy_ids, "copy")["added"] if copy_ids else 0,
+        "move": db.add_jobs(by_state.get("to_move", []), "move")["added"] if by_state.get("to_move") else 0,
+        "verify": db.add_jobs(by_state.get("needs_verify", []), "verify")["added"] if by_state.get("needs_verify") else 0,
+    }
+    encode_queue.notify_added(copy_ids + by_state.get("to_move", []) + by_state.get("needs_verify", []))
+    return res
+
+
+@app.get("/api/archive/{root_id}/report.csv")
+def archive_report(root_id: int):
+    root = _root_or_404(root_id)
+    data = archive.report_csv(root, db.list_files(root_id))
+    return StreamingResponse(iter([data]), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": 'attachment; filename="raport_archiwum.csv"'})
+
+
+@app.post("/api/archive/{root_id}/write-report")
+def archive_write_report(root_id: int):
+    """Zapisuje raport skąd → dokąd w folderze docelowym – zostaje razem z archiwum."""
+    root = _root_or_404(root_id)
+    out_dir = resolve_output_dir(root["path"], root.get("output_dir"))
+    if not os.path.isdir(out_dir):
+        raise HTTPException(400, "Folder docelowy jeszcze nie istnieje")
+    path = os.path.join(out_dir, "_gyvt_raport.csv")
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(archive.report_csv(root, db.list_files(root_id)))
+    return {"path": path}
+
+
+@app.get("/api/files/{file_id}/plan")
+def file_plan(file_id: int):
+    rows = db.list_files(file_ids=[file_id])
+    if not rows:
+        raise HTTPException(404, "Nie ma takiego pliku")
+    f = rows[0]
+    root = _root_or_404(f["root_id"])
+    return archive.file_target(f, root, db.get_probe(file_id), encode_queue.settings()["container"])
 
 
 # ------------------------------------------------------------------ diagnostics

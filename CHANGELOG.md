@@ -1,5 +1,57 @@
 # Zmiany
 
+## v0.5.0 – 2026-12-06
+
+Szybciej i wygodniej przy długich kolejkach.
+
+- **Równoległe kodowania**: 1–3 pliki naraz, domyślnie „Automatycznie” = 2 dla kart NVIDIA (RTX 40 ma dwa
+  enkodery NVENC), 1 dla procesora. Każde bieżące zadanie ma własną kartę z postępem; „Przerwij bieżący”
+  zatrzymuje wszystkie i odkłada je z powrotem do kolejki. Czas do końca kolejki uwzględnia równoległość.
+- **Po zakończeniu kolejki**: nic / uśpij / hibernuj / wyłącz komputer. Działa jednorazowo – po wykonaniu
+  wraca do „Nic nie rób” – i daje 60 s na anulowanie (baner z przyciskiem **Anuluj**).
+- **Kalibracja szacunków**: gdy w danej rozdzielczości będzie co najmniej 5 zakodowanych plików (albo próbek),
+  szacunki „Po kompr.” i rekomendacje liczą się z mediany Twoich prawdziwych wyników zamiast z tabeli.
+  Przeliczają się same po kolejnych plikach i po zmianie enkodera/jakości.
+
+## v0.4.0 – 2026-12-06
+
+„Ready to go” – kompletne archiwum – i nowy układ interfejsu.
+
+- Nowa zakładka **Archiwum docelowe**: „oryginały → kompletne archiwum”, pasek postępu (ile nagrań już jest
+  w folderze docelowym), stan każdej grupy nagrań z przykładami i akcjami, szacowany rozmiar archiwum.
+- Przycisk **Dokończ archiwum** dodaje do kolejki wszystko, czego brakuje:
+  - **kopie bez zmian** plików, których nie warto kompresować, i plików nieczytelnych (z datą jak w oryginale),
+  - **przeniesienie** zweryfikowanych wyników z `_gyvt_staging` (v0.2) do folderu docelowego (pusty `_gyvt_staging` znika),
+  - **weryfikację** wyników, które jej jeszcze nie przeszły.
+  Opcjonalnie od razu kopiuje też nagrania czekające na kompresję – po skompresowaniu kopia zostaje zastąpiona.
+- **Raport CSV** „oryginał → plik w archiwum” (do pobrania albo zapisany jako `_gyvt_raport.csv` w folderze docelowym).
+- Zakładka **Nagrania** (dawniej Archiwum): **drzewo folderów** z liczbą plików, rozmiarem i paskiem „gotowe w archiwum”,
+  statystyki dla wybranego folderu, **pasek zaznaczenia** na dole (ile, ile GB → ile po kompresji, ile już gotowych,
+  Do kolejki kompresji / Próbki / Odznacz).
+- Szczegóły pliku pokazują **Skąd → Dokąd**: dokładna ścieżka oryginału i pliku w archiwum oraz stan.
+- Kolejka obsługuje nowe zadania: Kopia bez zmian i Przeniesienie (z postępem w MB/s).
+- Bezpieczeństwo: kopia nigdy nie nadpisuje innego pliku w archiwum; przenosić można wyłącznie wyniki z `_gyvt_staging`;
+  oryginały nadal nie są ruszane.
+
+## v0.3.0 – 2026-12-06
+
+Weryfikacja, folder docelowy i MP4.
+
+- **Folder docelowy** dla każdego zeskanowanego folderu – domyślnie obok, np. `F:\Plays2023 (skompresowane)`,
+  można zmienić przyciskiem **Zmień…** pod listą folderów. Struktura podfolderów i daty plików zachowane.
+  Folder docelowy nie może być folderem z oryginałami; skaner go pomija.
+- **Format pliku**: domyślnie **MP4** (miniatury w Eksploratorze, działa wszędzie), do wyboru MKV albo „Jak oryginał”.
+  Gdy plik ma ścieżki, których MP4 nie pomieści (np. audio PCM, napisy-obrazki), zapisuje się jako MKV z wyjaśnieniem.
+  Nazwy ścieżek audio (np. „Gra”, „Mikrofon”) zachowane także w MP4.
+- **Weryfikacja** każdego zakodowanego pliku: długość zgodna z oryginałem, te same ścieżki audio i napisy,
+  dekodowanie bez błędów (pełne albo szybkie – 3 fragmenty). Plik dostaje właściwą nazwę **dopiero po udanej
+  weryfikacji** – w folderze docelowym plik pod normalną nazwą = plik sprawdzony.
+- Weryfikacja wyników z v0.2 (z `_gyvt_staging`) przyciskiem w zakładce Kolejka.
+- Statusy: Gotowy ✓ / Do weryfikacji / Weryfikacja ✗, z powodem w szczegółach pliku.
+- **Filtr po folderze** w Archiwum (u Ciebie: po grze) z liczbą plików i rozmiarem.
+- Wydajność przy tysiącach plików: lista zadań pokazuje bieżące + pierwsze 100 oczekujących,
+  Archiwum odświeża tylko pliki, które się zmieniły.
+
 ## v0.2.0 – 2026-12-06
 
 Kodowanie. Wyniki trafiają do `_gyvt_staging` w skanowanym folderze – oryginały nadal nie są ruszane.

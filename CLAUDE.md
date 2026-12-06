@@ -8,7 +8,8 @@ Ma to być *jego* narzędzie, rozwijane krok po kroku – świadomie zamiast Han
 
 - Użytkownik: Wojciech, komunikacja **po polsku**. Cały interfejs i komunikaty w aplikacji też po polsku.
 - Platforma docelowa: **Windows**, jeden komputer. Pliki mogą leżeć na NAS-ie (TrueNAS) jako dysk sieciowy.
-- Sprzęt (CPU/GPU) jeszcze nieznany – aplikacja ma wykrywać enkodery sama (zakładka Diagnostyka).
+- Sprzęt: Intel i7-14700KF (28 wątków), **NVIDIA RTX 4070 SUPER** (av1_nvenc 10-bit działa, ~95 fps w krótkim teście; RTX 40 ma 2 enkodery NVENC), Windows 11, ffmpeg 9.1 (gyan.dev).
+- Archiwum: m.in. `F:\Plays2023` – 3262 plików / 2 TB, głównie 2,5-minutowe klipy NVIDIA ShadowPlay (`*.DVR.mp4`, H.264 1080p60 15–35 Mb/s, 1 ścieżka AAC), podfoldery = gry. Test: 90-min nagranie 50 GB → 7 GB (av1_nvenc, Zbalansowana).
 
 ## Architektura (decyzje podjęte)
 - Lokalny serwer **Python + FastAPI**, panel w przeglądarce na `http://127.0.0.1:8765`.
@@ -20,8 +21,13 @@ Ma to być *jego* narzędzie, rozwijane krok po kroku – świadomie zamiast Han
 
 Moduły: `__main__.py` (start, otwarcie przeglądarki), `app.py` (API + statyczne), `scanner.py` (skan w tle, ThreadPool ffprobe),
 `analyzer.py` (heurystyka bpp → rekomendacja), `diagnostics.py` (próbne kodowanie każdym enkoderem), `ffmpeg.py` (subprocess, parsowanie), `db.py`,
-`encoding.py` (budowanie komendy ffmpeg: mapowanie ścieżek, jakość, enkodery, kolor, ścieżki w `_gyvt_staging`),
-`encode_queue.py` (worker kolejki: próbki mają pierwszeństwo, `*.gyvt-part.mkv` → rename po sukcesie, reset po restarcie).
+`encoding.py` (komenda ffmpeg: mapowanie ścieżek, jakość, enkodery, kolor; wybór MP4/MKV; folder docelowy i ścieżki wyników),
+`encode_queue.py` (worker: kodowanie do `*.gyvt-part.<ext>` → weryfikacja → rename; próbki mają pierwszeństwo; zadania `verify` dla starszych wyników; reset po restarcie),
+`verify.py` (sprawdzenie struktury: długość/ścieżki; komendy dekodowania pełne/szybkie),
+`calibration.py` (mediana bpp z zakończonych encode/sample dla bieżącego enkodera+jakości per rozdzielczość, min. 5 → zastępuje tabelę w analyzer; przeliczane po kodowaniach i zmianie ustawień, zapis w settings.calibration),
+`archive.py` (stan pliku względem folderu docelowego: ready/copied/in_progress/to_copy/to_move/needs_verify/verify_failed/encode_failed/missing/pending; plan i raport CSV).
+- Zadania w `jobs.kind`: `encode`, `sample`, `verify`, `copy` (oryginał bez zmian do archiwum), `move` (wynik z `_gyvt_staging` → folder docelowy; tylko z `_gyvt_staging`!).
+- Wyniki: `<folder docelowy>/<podfoldery>/klip.mp4`. Folder docelowy per zeskanowany folder (`roots.output_dir`, NULL = domyślny obok: `<nazwa> (skompresowane)`, dla całego dysku `<dysk>\_gyvt_skompresowane`). Plik pod właściwą nazwą = zweryfikowany. v0.2 pisała do `<folder>/_gyvt_staging` – „Dokończ archiwum” (v0.4) przenosi je do folderu docelowego.
 
 ## Konwencje
 - Procesy potomne zawsze przez `ffmpeg.run()` (ukrywa okno konsoli na Windows, UTF-8). ffmpeg/ffprobe wywołuj listą argumentów, nigdy przez shell.
@@ -37,16 +43,22 @@ Moduły: `__main__.py` (start, otwarcie przeglądarki), `app.py` (API + statyczn
 - **v0.2.0 – gotowe**: kolejka kodowania (Start/Wstrzymaj/Przerwij, postęp, ETA), ustawienia enkodera/jakości/priorytetu
   (tabela `settings`), zadania w tabeli `jobs`, próbki 20 s z porównaniem oryginał/po kompresji, kolumna Status w Archiwum.
   Przetestowane w chmurze tylko na libsvtav1 (brak GPU) – NVENC/AMF/QSV czekają na test u Wojciecha.
-- Nadal przyda się: wynik Diagnostyki z jego PC i CSV z prawdziwego skanu – do dostrojenia progów `[analysis]` i jakości.
+- **v0.3.0 – gotowe**: folder docelowy (zmiana w UI), MP4 domyślnie (fallback MKV gdy ścieżki się nie mieszczą, nazwy ścieżek audio jako handler_name), weryfikacja przed nadaniem nazwy (pełna/szybka) + weryfikacja wyników v0.2, filtr po folderze, stronicowanie listy zadań i odświeżanie tylko zmienionych plików (`/api/queue?since=`, `/api/files?ids=`).
+- **v0.4.0 – gotowe**: zakładka Archiwum docelowe (plan, Dokończ archiwum: copy/move/verify, raport CSV), zakładka Nagrania z drzewem folderów (postęp „gotowe”), pasek zaznaczenia, Skąd → Dokąd w szczegółach (`/api/files/{id}/plan`). Po zakodowaniu pliku, który wcześniej trafił do archiwum jako kopia, kopia jest usuwana (tylko w folderze docelowym).
+- **v0.5.0 – gotowe**: równoległe kodowania (sloty w `encode_queue.py`: każdy wątek ma `Slot` z własnym procesem/postępem, dostęp przez `self._current/_proc/_abort` = property na slot wątku; `db.claim_next_job` atomowo), ustawienie `parallel` (auto = 2 dla *_nvenc), `after_queue` (sleep/hibernate/shutdown, jednorazowo, 60 s na anulowanie, `/api/power/cancel`), kalibracja szacunków.
+- Pomiar u Wojciecha (v0.2, 1 kodowanie): 90-min nagranie 50 GB → 7 GB w ok. 23 min (≈3,9× czasu rzeczywistego, av1_nvenc).
+- Uwagi Wojciecha do UX: przy 3 tys. plików jedna lista jest ciężka – rozwijać UI w stronę drzewa folderów i wyraźnego „skąd → dokąd”, żeby przy operacjach na plikach się nie pogubić.
 
 ## Plan (uzgodnione założenia)
 - ~~**v0.2 – kodowanie**~~ (zrobione): kolejka zaznaczonych plików → `_gyvt_staging/` (ta sama struktura folderów). Jeden worker, postęp z `-progress pipe:1`, fps/ETA, wznawianie po restarcie, anulowanie. Wybór enkodera (domyślnie polecany z diagnostyki) i jakości. Próbne kodowanie fragmentu (~20 s) dla realnego rozmiaru.
-- **v0.3 – weryfikacja**: czas trwania zgodny (tolerancja ~1 s), ta sama liczba/rodzaj ścieżek, pełne zdekodowanie `ffmpeg -v error -i out -f null -` bez błędów, opcjonalnie VMAF na próbkach. Plik nie przechodzi → status błąd, nie trafia dalej.
-- **v0.4 – „Ready to go”**: kopiowanie do katalogu docelowego obok (`_gyvt_output/` lub wskazany), z zachowaniem struktury folderów i dat (mtime). **Pliki, których nie warto kompresować, kopiowane jako oryginał**, żeby archiwum było kompletne. **Oryginały zostają nietknięte** – usuwa je użytkownik sam.
+- ~~**v0.3 – weryfikacja**~~ (zrobione, VMAF jeszcze nie).
+- ~~**v0.4 – „Ready to go” + UX**~~ (zrobione). **Oryginały zostają nietknięte** – usuwa je użytkownik sam.
+- ~~v0.5: 2 równoległe kodowania, kalibracja, akcja po kolejce~~ (zrobione).
+- Dalej: harmonogram (np. tylko w nocy / gdy nie grasz), VMAF, EXE + ikona w zasobniku.
 
 Domyślne ustawienia kodowania (do potwierdzenia testami):
 - AV1: `libsvtav1 -preset 5..6 -crf ~30` (1080p ~28–30, 1440p/4K ~30–34), `-svtav1-params tune=0:film-grain=0`; GPU: `av1_nvenc -preset p7 -tune hq -rc vbr -cq ~30 -b:v 0 -multipass fullres`.
-- Wyjście **10-bit** (`yuv420p10le` / `p010le`), kontener **MKV**.
+- Wyjście **10-bit** (`yuv420p10le` / `p010le`), kontener **MP4** (decyzja Wojciecha; MKV jako opcja/fallback).
 - `-map 0` (wszystkie ścieżki – OBS nagrywa kilka ścieżek audio), audio i napisy `copy`.
 - Zachować metadane HDR, przy VFR nie wymuszać stałego fps (`-fps_mode passthrough`).
 
@@ -59,5 +71,5 @@ Warto mieć: wysoki bitrate H.264 z 2 ścieżkami audio, umiarkowany H.264 (~12 
 Szybki test API: `uv run python -m gyvt` z `open_browser = false` w `config.local.toml`, potem `curl` po `/api/...`.
 
 ## Git
-- Wersje rozwijane na gałęziach (np. `claude/v0.2`) i wpuszczane do `main` przez pull request; Wojciech robi Merge, potem `update.bat`.
+- Wersje rozwijane na gałęziach (np. `claude/v0.3`) i wpuszczane do `main` przez pull request (PR przez REST: `gh api repos/Wojtex28/GetYourVidTogether/pulls`); merge robi Wojciech albo Claude na jego prośbę, potem `update.bat`.
 - Commituj/pushuj tylko gdy użytkownik o to prosi lub gdy to uzgodniony krok wydania wersji.
