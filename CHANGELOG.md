@@ -1,5 +1,16 @@
 # Zmiany
 
+## v0.5.4 – 2026-12-06
+
+Dokładniejsze drzewo folderów w Nagraniach:
+- na górze **zeskanowany folder** (np. `E:\Nagrania`) z postępem całości, poniżej pełna hierarchia z liniami zagłębienia,
+- **pełne nazwy** folderów (zawijają się zamiast ucinać), przyciski **rozwiń / zwiń** wszystkie,
+- przy każdym folderze **gotowe/wszystkie** (np. `32/177`) i pasek: zielony = gotowe w archiwum, niebieski = w kolejce/w trakcie;
+  postęp folderów nadrzędnych sumuje podfoldery,
+- foldery nadrzędne wybranego folderu są podświetlone i zawsze rozwinięte, nad tabelą klikalna ścieżka
+  (`E:\Nagrania › … › Sezon 2`) z postępem wybranego folderu,
+- szerokość panelu można zmienić, ciągnąc za jego prawy dolny róg (zapamiętywana).
+
 ## v0.5.3 – 2026-12-06
 
 - Poprawka: klipy ShadowPlay z „czkawką” (dwie klatki z tym samym znacznikiem czasu) nie przechodziły weryfikacji
