@@ -37,6 +37,7 @@ from .encoding import (CONTAINERS, NAME_SUFFIX_PRESETS, QUALITY_PRESETS, STAGING
                        build_command, choose_container, clean_suffix, is_inside, output_path, part_path, remove_quietly, resolve_output_dir,
                        same_file)
 from .ffmpeg import ProbeError, find_binaries, popen, probe, run
+from .filetimes import copy_times, iso_utc, source_times
 
 log = logging.getLogger("gyvt.queue")
 
@@ -621,7 +622,8 @@ class EncodeQueue:
 
         try:
             cmd, notes = build_command(bins.ffmpeg, f["path"], str(part), f["probe"], info, encoder, quality,
-                                       ten_bit, target_bpp, container, sample_range)
+                                       ten_bit, target_bpp, container, sample_range,
+                                       creation_time=iso_utc(source_times(f["path"])[0]))
         except ValueError as exc:
             return self._fail(job, str(exc))
         if container_note:
@@ -688,7 +690,7 @@ class EncodeQueue:
                               verified_at=now, out_size=out_size)
         try:
             os.replace(part, final)
-            os.utime(final, (now, os.stat(f["path"]).st_mtime))  # data jak w oryginale
+            copy_times(f["path"], final)  # data modyfikacji i utworzenia jak w oryginale
         except OSError as exc:
             remove_quietly(part)
             return self._fail(job, f"Nie udało się zapisać wyniku: {exc}")
@@ -757,6 +759,7 @@ class EncodeQueue:
         if job["kind"] == "move" and same_disk:
             try:
                 os.replace(src, dest)  # ten sam dysk: natychmiastowa zmiana nazwy
+                copy_times(f["path"], dest)
             except OSError as exc:
                 return self._fail(job, f"Nie udało się przenieść: {exc}")
         else:
@@ -778,8 +781,8 @@ class EncodeQueue:
                 remove_quietly(part)
                 return self._fail(job, "Kopia ma inny rozmiar niż źródło – usunięta")
             try:
-                os.utime(part, (time.time(), src.stat().st_mtime))  # data jak w źródle
                 os.replace(part, dest)
+                copy_times(f["path"], dest)  # daty jak w oryginale (także przy przenoszeniu z _gyvt_staging)
             except OSError as exc:
                 remove_quietly(part)
                 return self._fail(job, f"Nie udało się zapisać kopii: {exc}")

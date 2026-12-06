@@ -148,6 +148,7 @@ def build_command(
     target_bpp: float,
     container: str = "mp4",
     sample: tuple[float, float] | None = None,
+    creation_time: str | None = None,
 ) -> tuple[list[str], list[str]]:
     """Zwraca (argumenty, uwagi). `sample` = (start, długość) dla próbnego fragmentu."""
     notes: list[str] = []
@@ -208,7 +209,12 @@ def build_command(
     if mp4 and ENCODER_CODEC.get(encoder) == "HEVC":
         cmd += ["-tag:v", "hvc1"]  # bez tego HEVC w MP4 nie odtworzy się na Apple / w części odtwarzaczy
     cmd += _color_args(video)
-    cmd += ["-fps_mode", "passthrough", "-max_muxing_queue_size", "4096"]
+    # vfr = znaczniki czasu jak w oryginale (bez wymuszania stałego fps), ale klatka-duplikat z tym samym
+    # znacznikiem (zdarza się w ShadowPlay) zostaje pominięta, zamiast psuć kolejność w pliku MP4.
+    cmd += ["-fps_mode", "vfr", "-max_muxing_queue_size", "4096"]
+    fmt_tags = {k.lower(): v for k, v in ((probe.get("format") or {}).get("tags") or {}).items()}
+    if not fmt_tags.get("creation_time") and creation_time:
+        cmd += ["-metadata", f"creation_time={creation_time}"]  # „Data nośnika” w Windows i odtwarzaczach
     cmd += ["-progress", "pipe:1", "-nostats", "-f", "mp4" if mp4 else "matroska", out]
 
     if info.get("hdr"):
