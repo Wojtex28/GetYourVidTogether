@@ -1,5 +1,11 @@
 # Zmiany
 
+## v0.5.1 – 2026-12-06
+
+- Poprawka: po aktualizacji przeglądarka mogła pokazać nową stronę ze starymi stylami i skryptem
+  (puste kafelki, nieostylowane drzewo folderów). Pliki panelu mają teraz wersję w adresie i są zawsze
+  sprawdzane z serwerem.
+
 ## v0.5.0 – 2026-12-06
 
 Szybciej i wygodniej przy długich kolejkach.

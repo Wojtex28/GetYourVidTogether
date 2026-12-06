@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -469,7 +469,21 @@ def diag_run():
 # ------------------------------------------------------------------ static UI
 @app.get("/")
 def index():
-    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
+    # Dopisujemy wersję do adresów CSS/JS – po aktualizacji przeglądarka musi pobrać nowe pliki,
+    # zamiast składać nową stronę ze starych, zapamiętanych stylów i skryptów.
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for asset in ("/static/style.css", "/static/app.js"):
+        html = html.replace(f'"{asset}"', f'"{asset}?v={__version__}"')
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+@app.middleware("http")
+async def no_stale_static(request, call_next):
+    """Pliki panelu zawsze sprawdzane z serwerem (bez zmian → szybka odpowiedź 304)."""
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
