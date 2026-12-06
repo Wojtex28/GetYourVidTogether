@@ -7,7 +7,15 @@ const ENC_INFO = {
   hevc_nvenc: "HEVC na karcie NVIDIA", hevc_amf: "HEVC na karcie AMD", hevc_qsv: "HEVC na Intel Quick Sync",
   libx265: "HEVC na procesorze",
 };
+const JOB_LABELS = { queued: "W kolejce", running: "Kodowanie", done: "Zakodowany", failed: "Błąd", cancelled: "Przerwany" };
+const FALLBACK_ENCODERS = [
+  { name: "libsvtav1", codec: "AV1", hw: "CPU" }, { name: "av1_nvenc", codec: "AV1", hw: "NVIDIA" },
+  { name: "av1_amf", codec: "AV1", hw: "AMD" }, { name: "av1_qsv", codec: "AV1", hw: "Intel" },
+  { name: "libx265", codec: "HEVC", hw: "CPU" }, { name: "hevc_nvenc", codec: "HEVC", hw: "NVIDIA" },
+  { name: "hevc_amf", codec: "HEVC", hw: "AMD" }, { name: "hevc_qsv", codec: "HEVC", hw: "Intel" },
+];
 const nf1 = new Intl.NumberFormat("pl-PL", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+const nf2f = new Intl.NumberFormat("pl-PL", { maximumFractionDigits: 2, minimumFractionDigits: 2 });
 const nf0 = new Intl.NumberFormat("pl-PL", { maximumFractionDigits: 0 });
 
 async function api(method, url, body) {
@@ -41,6 +49,9 @@ function gyvt() {
     limit: 300,
     openId: null,
     toast: null,
+    queue: { running: false, current: null, stats: { counts: {} }, jobs: [], qualities: {}, settings: null },
+    settingsForm: { encoder: "auto", quality: "balanced", low_priority: true },
+    _queueSig: "",
 
     filters: [
       { key: "all", label: "Wszystkie" },
@@ -60,6 +71,7 @@ function gyvt() {
       { key: "est", label: "Po kompr.", sort: "est_size" },
       { key: "gain", label: "Zysk", sort: "est_saving" },
       { key: "rec", label: "Rekomendacja", sort: "recommendation" },
+      { key: "status", label: "Status", sort: "status" },
     ],
 
     get ffmpegOk() {
@@ -74,6 +86,8 @@ function gyvt() {
         if (this.roots.length) await this.selectRoot(this.roots[0]);
         const s = await api("GET", "/api/scan/status");
         if (s.running) { this.scan = s; this.pollScan(); }
+        await this.pollQueue(true);
+        this.queueLoop();
       } catch (e) {
         this.notify("Nie mogę połączyć się z aplikacją: " + e.message, "bad");
       }
@@ -198,6 +212,137 @@ function gyvt() {
       catch (e) { this.notify(e.message, "bad"); }
     },
 
+    // ---------------------------------------------------------------- kolejka
+    queueLoop() {
+      // Szybko, gdy coś się koduje albo patrzysz na Kolejkę; wolno w tle (dla licznika w zakładce).
+      const fast = this.tab === "queue" || this.queue.current;
+      setTimeout(async () => { await this.pollQueue(); this.queueLoop(); }, fast ? 1000 : 4000);
+    },
+
+    async pollQueue(first = false) {
+      let q;
+      try { q = await api("GET", "/api/queue"); } catch (_) { return; }
+      this.queue = q;
+      if (first && q.settings) this.settingsForm = { ...q.settings };
+      // Gdy zmienił się stan zadań (koniec pliku, próbka gotowa), odśwież tabelę w Archiwum.
+      const sig = q.jobs.map((j) => j.id + ":" + j.status).join(",");
+      if (!first && sig !== this._queueSig && this.rootId) {
+        const keepOpen = this.openId;
+        this.files = await api("GET", "/api/files?root_id=" + this.rootId);
+        this.openId = keepOpen;
+      }
+      this._queueSig = sig;
+    },
+
+    queueStats() {
+      const c = (this.queue.stats && this.queue.stats.counts) || {};
+      return { queued: c.queued || 0, running: c.running || 0, done: c.done || 0, failed: c.failed || 0 };
+    },
+    queueActiveCount() {
+      return (this.queue.jobs || []).filter((j) => j.status === "queued" || j.status === "running").length;
+    },
+
+    async queueAction(action) {
+      try { await api("POST", "/api/queue/" + action); await this.pollQueue(); }
+      catch (e) { this.notify(e.message, "bad"); }
+    },
+
+    async enqueue(list, kind, force = false) {
+      const ids = list.filter((f) => f.probe_ok).map((f) => f.id);
+      if (!ids.length) return;
+      try {
+        const r = await api("POST", "/api/queue/add", { file_ids: ids, kind, force });
+        await this.pollQueue();
+        if (kind === "sample") {
+          this.notify("Próbka dodana – wynik pojawi się w szczegółach pliku.");
+        } else {
+          this.notify(`Dodano do kolejki: ${r.added}` + (r.skipped ? ` (pominięto ${r.skipped}: już w kolejce lub zakodowane)` : "") +
+            (this.queue.running ? "" : ". Uruchom kolejkę w zakładce Kolejka."));
+        }
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+
+    async saveSettings() {
+      try {
+        const s = await api("PUT", "/api/settings", this.settingsForm);
+        this.settingsForm = { ...s };
+        await this.pollQueue();
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+
+    encoderOptions() {
+      const diag = this.diag.result && this.diag.result.encoders;
+      if (diag && diag.length) return diag.filter((e) => e.compiled);
+      return FALLBACK_ENCODERS;
+    },
+
+    async jobAction(j, action) {
+      if (action === "remove" && j.status === "running" &&
+          !confirm("Przerwać kodowanie tego pliku i usunąć go z kolejki? Niedokończony wynik zostanie skasowany.")) return;
+      try {
+        if (action === "retry") await api("POST", `/api/queue/jobs/${j.id}/retry`);
+        else await api("DELETE", `/api/queue/jobs/${j.id}`);
+        await this.pollQueue();
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+
+    async clearFinished() {
+      try { await api("POST", "/api/queue/clear"); await this.pollQueue(); }
+      catch (e) { this.notify(e.message, "bad"); }
+    },
+
+    async openSample(fileId, which) {
+      try {
+        const r = await api("GET", "/api/samples/" + fileId);
+        const path = r[which];
+        if (!path) { this.notify("Nie znaleziono pliku próbki – zrób próbkę ponownie.", "warn"); return; }
+        await this.openFileExternally(path);
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+
+    async openFileExternally(path) {
+      try { await api("POST", "/api/open-file?path=" + encodeURIComponent(path)); }
+      catch (e) { this.notify(e.message, "bad"); }
+    },
+
+    estSize(f) {
+      if (f.status === "done" && f.job_out_size) return f.job_out_size;
+      return f.sample_est_size || f.est_size || null;
+    },
+    estSaving(f) {
+      const est = this.estSize(f);
+      if (est == null || !f.size) return f.est_saving;
+      if (f.recommendation === "skip" && f.status !== "done" && !f.sample_est_size) return f.est_saving;
+      return 1 - est / f.size;
+    },
+    sumEst(list) { return list.reduce((a, f) => a + (this.estSize(f) || f.size || 0), 0); },
+
+    jobLabel(f) {
+      if (f.status === "running") {
+        const c = this.queue.current;
+        return c && c.file_id === f.id && c.kind === "encode" ? `Kodowanie ${Math.floor((c.progress || 0) * 100)}%` : "Kodowanie";
+      }
+      return JOB_LABELS[f.status] || "";
+    },
+    jobStatusLabel(j) {
+      if (j.status === "running") {
+        const c = this.queue.current;
+        return c && c.job_id === j.id ? `${j.kind === "sample" ? "Próbka" : "Kodowanie"} ${Math.floor((c.progress || 0) * 100)}%` : "Start…";
+      }
+      if (j.status === "done") return j.kind === "sample" ? "Gotowa" : "Zakodowany";
+      return JOB_LABELS[j.status] || j.status;
+    },
+    jobSaving(j) {
+      if (j.status !== "done" || !j.source_size) return null;
+      if (j.kind === "encode" && j.out_size) return 1 - j.out_size / j.source_size;
+      if (j.kind === "sample" && j.sample_est_size) return 1 - j.sample_est_size / j.source_size;
+      return null;
+    },
+    qualityLabel(key) {
+      const q = this.queue.qualities && this.queue.qualities[key];
+      return q ? q.label : (key || "");
+    },
+
     // ---------------------------------------------------------------- diagnostyka
     openDiag() {
       this.tab = "diag";
@@ -231,6 +376,16 @@ function gyvt() {
       return nf0.format(b / 1e3) + " kB";
     },
     fmtRate(bps) { return bps ? nf1.format(bps / 1e6) + " Mb/s" : ""; },
+    nf2(v) { return v == null ? "" : nf2f.format(v); },
+    fmtEta(s) {
+      if (s == null || isNaN(s)) return "";
+      s = Math.max(0, Math.round(s));
+      const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+      if (d) return `${d} d ${h} h`;
+      if (h) return `${h} h ${m} min`;
+      if (m) return `${m} min ${s % 60} s`;
+      return `${s} s`;
+    },
     fmtDur(s) {
       if (!s) return "";
       s = Math.round(s);

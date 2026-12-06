@@ -57,13 +57,58 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX files_root ON files(root_id);
     """,
+    # v2 – kolejka kodowania, ustawienia, wyniki próbek
+    """
+    CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    CREATE TABLE jobs (
+        id INTEGER PRIMARY KEY,
+        file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        position REAL NOT NULL,
+        created_at REAL NOT NULL,
+        started_at REAL,
+        finished_at REAL,
+        encoder TEXT,
+        quality TEXT,
+        command TEXT,
+        output_path TEXT,
+        progress REAL,
+        fps REAL,
+        speed REAL,
+        out_size INTEGER,
+        media_duration REAL,
+        error TEXT,
+        notes_json TEXT
+    );
+    CREATE INDEX jobs_file ON jobs(file_id);
+    CREATE INDEX jobs_status ON jobs(status);
+    ALTER TABLE files ADD COLUMN sample_est_size INTEGER;
+    ALTER TABLE files ADD COLUMN sample_fps REAL;
+    ALTER TABLE files ADD COLUMN sample_at REAL;
+    ALTER TABLE files ADD COLUMN sample_encoder TEXT;
+    ALTER TABLE files ADD COLUMN sample_quality TEXT;
+    """,
 ]
 
+JOB_ACTIVE = ("queued", "running")
+
 LIST_COLUMNS = (
-    "id, root_id, path, rel_path, size, mtime, scanned_at, probe_ok, probe_error, info_json, "
-    "container, vcodec, width, height, fps, duration, video_bitrate, total_bitrate, bit_depth, "
-    "hdr, vfr, audio_tracks, subtitle_tracks, bpp, est_size, est_saving, recommendation, reason, "
-    "notes_json, selected, status"
+    "f.id, f.root_id, f.path, f.rel_path, f.size, f.mtime, f.scanned_at, f.probe_ok, f.probe_error, "
+    "f.info_json, f.container, f.vcodec, f.width, f.height, f.fps, f.duration, f.video_bitrate, "
+    "f.total_bitrate, f.bit_depth, f.hdr, f.vfr, f.audio_tracks, f.subtitle_tracks, f.bpp, f.est_size, "
+    "f.est_saving, f.recommendation, f.reason, f.notes_json, f.selected, "
+    "f.sample_est_size, f.sample_fps, f.sample_at, f.sample_encoder, f.sample_quality, "
+    "j.id AS job_id, j.status AS job_status, j.output_path AS job_output, j.out_size AS job_out_size, "
+    "j.error AS job_error, s.status AS sample_status"
+)
+# Ostatnie zadanie kodowania i próbki dla każdego pliku.
+LIST_JOINS = (
+    " LEFT JOIN jobs j ON j.id = (SELECT MAX(id) FROM jobs WHERE file_id = f.id AND kind = 'encode')"
+    " LEFT JOIN jobs s ON s.id = (SELECT MAX(id) FROM jobs WHERE file_id = f.id AND kind = 'sample')"
 )
 
 
@@ -143,13 +188,16 @@ class Database:
             self._conn.execute(sql, [row[c] for c in cols])
             self._conn.commit()
 
-    def list_files(self, root_id: int | None = None) -> list[dict]:
-        sql = f"SELECT {LIST_COLUMNS} FROM files"
+    def list_files(self, root_id: int | None = None, file_ids: list[int] | None = None) -> list[dict]:
+        sql = f"SELECT {LIST_COLUMNS} FROM files f{LIST_JOINS}"
         args: tuple = ()
         if root_id is not None:
-            sql += " WHERE root_id=?"
+            sql += " WHERE f.root_id=?"
             args = (root_id,)
-        sql += " ORDER BY rel_path"
+        elif file_ids is not None:
+            sql += f" WHERE f.id IN ({','.join('?' * len(file_ids))})"
+            args = tuple(file_ids)
+        sql += " ORDER BY f.rel_path"
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         out = []
@@ -161,6 +209,7 @@ class Database:
             d["vfr"] = bool(d["vfr"])
             d["selected"] = bool(d["selected"])
             d["probe_ok"] = bool(d["probe_ok"])
+            d["status"] = d["job_status"] or "scanned"
             out.append(d)
         return out
 
@@ -192,3 +241,161 @@ class Database:
             self._conn.executemany("UPDATE files SET selected=? WHERE id=?",
                                    [(int(selected), i) for i in ids])
             self._conn.commit()
+
+    def file_for_work(self, file_id: int) -> dict | None:
+        """Wszystko, czego worker potrzebuje do zakodowania pliku."""
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT f.id, f.path, f.rel_path, f.size, f.duration, f.info_json, f.probe_json,
+                          f.recommendation, r.path AS root
+                   FROM files f JOIN roots r ON r.id = f.root_id WHERE f.id=?""", (file_id,)
+            ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["info"] = json.loads(d.pop("info_json") or "null")
+        d["probe"] = json.loads(d.pop("probe_json") or "null")
+        return d
+
+    def set_sample_result(self, file_id: int, est_size: int, fps: float | None,
+                          encoder: str, quality: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                """UPDATE files SET sample_est_size=?, sample_fps=?, sample_at=?, sample_encoder=?,
+                   sample_quality=? WHERE id=?""",
+                (est_size, fps, time.time(), encoder, quality, file_id))
+            self._conn.commit()
+
+    # ----------------------------------------------------------------- settings
+    def get_settings(self) -> dict[str, Any]:
+        with self._lock:
+            rows = self._conn.execute("SELECT key, value FROM settings").fetchall()
+        return {r["key"]: json.loads(r["value"]) for r in rows}
+
+    def set_settings(self, values: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.executemany(
+                "INSERT INTO settings(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [(k, json.dumps(v)) for k, v in values.items()])
+            self._conn.commit()
+
+    # ----------------------------------------------------------------- jobs
+    def add_jobs(self, file_ids: list[int], kind: str, force: bool = False) -> dict[str, int]:
+        """Dodaje zadania na koniec kolejki. Pomija pliki, które już czekają lub są w trakcie,
+        a przy kodowaniu – także już zakodowane (chyba że force=True) i te z błędem odczytu."""
+        added = skipped = 0
+        now = time.time()
+        with self._lock:
+            pos = self._conn.execute("SELECT COALESCE(MAX(position), 0) FROM jobs").fetchone()[0]
+            for fid in file_ids:
+                ok = self._conn.execute("SELECT probe_ok FROM files WHERE id=?", (fid,)).fetchone()
+                if not ok or not ok[0]:
+                    skipped += 1
+                    continue
+                last = self._conn.execute(
+                    "SELECT status FROM jobs WHERE file_id=? AND kind=? ORDER BY id DESC LIMIT 1",
+                    (fid, kind)).fetchone()
+                if last and (last[0] in JOB_ACTIVE or (last[0] == "done" and kind == "encode" and not force)):
+                    skipped += 1
+                    continue
+                pos += 1
+                self._conn.execute(
+                    "INSERT INTO jobs(file_id, kind, status, position, created_at) VALUES (?,?,?,?,?)",
+                    (fid, kind, "queued", pos, now))
+                added += 1
+            self._conn.commit()
+        return {"added": added, "skipped": skipped}
+
+    def next_job(self, include_encodes: bool) -> dict | None:
+        """Próbki zawsze mają pierwszeństwo (są krótkie i działają też przy wstrzymanej kolejce)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM jobs WHERE status='queued' AND kind='sample' ORDER BY position LIMIT 1"
+            ).fetchone()
+            if not row and include_encodes:
+                row = self._conn.execute(
+                    "SELECT * FROM jobs WHERE status='queued' AND kind='encode' ORDER BY position LIMIT 1"
+                ).fetchone()
+        return dict(row) if row else None
+
+    def update_job(self, job_id: int, **fields: Any) -> None:
+        if not fields:
+            return
+        cols = ", ".join(f"{k}=?" for k in fields)
+        with self._lock:
+            self._conn.execute(f"UPDATE jobs SET {cols} WHERE id=?", [*fields.values(), job_id])
+            self._conn.commit()
+
+    def get_job(self, job_id: int) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return dict(row) if row else None
+
+    def delete_job(self, job_id: int) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+            self._conn.commit()
+
+    def reset_interrupted(self) -> list[dict]:
+        """Po restarcie: zadania 'running' wracają do kolejki (ich niedokończone pliki usuwamy)."""
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM jobs WHERE status='running'").fetchall()
+            self._conn.execute(
+                "UPDATE jobs SET status='queued', progress=NULL, fps=NULL, speed=NULL, started_at=NULL "
+                "WHERE status='running'")
+            self._conn.commit()
+        return [dict(r) for r in rows]
+
+    def list_jobs(self, limit_finished: int = 200) -> list[dict]:
+        base = ("SELECT j.*, f.rel_path, f.path AS source_path, f.size AS source_size, f.duration, "
+                "f.est_size, f.sample_est_size, r.path AS root FROM jobs j "
+                "JOIN files f ON f.id = j.file_id JOIN roots r ON r.id = f.root_id ")
+        with self._lock:
+            active = self._conn.execute(
+                base + "WHERE j.status IN ('queued','running') ORDER BY j.status='running' DESC, "
+                       "j.kind='sample' DESC, j.position").fetchall()
+            finished = self._conn.execute(
+                base + "WHERE j.status NOT IN ('queued','running') ORDER BY j.finished_at DESC LIMIT ?",
+                (limit_finished,)).fetchall()
+        out = []
+        for r in [*active, *finished]:
+            d = dict(r)
+            d["notes"] = json.loads(d.pop("notes_json") or "[]")
+            out.append(d)
+        return out
+
+    def queue_stats(self) -> dict[str, Any]:
+        with self._lock:
+            counts = {r[0]: r[1] for r in self._conn.execute(
+                "SELECT status, COUNT(*) FROM jobs WHERE kind='encode' GROUP BY status").fetchall()}
+            remaining = self._conn.execute(
+                """SELECT COALESCE(SUM(f.duration), 0), COALESCE(SUM(f.size), 0) FROM jobs j
+                   JOIN files f ON f.id=j.file_id WHERE j.kind='encode' AND j.status='queued'""").fetchone()
+            # Średnia szybkość = sekundy nagrania / sekundy pracy, z ostatnich 20 udanych zadań.
+            perf = self._conn.execute(
+                """SELECT COALESCE(SUM(media_duration), 0), COALESCE(SUM(finished_at - started_at), 0)
+                   FROM (SELECT media_duration, finished_at, started_at FROM jobs
+                         WHERE kind='encode' AND status='done' AND media_duration > 0
+                         ORDER BY finished_at DESC LIMIT 20)""").fetchone()
+            saved = self._conn.execute(
+                """SELECT COALESCE(SUM(f.size), 0), COALESCE(SUM(j.out_size), 0) FROM jobs j
+                   JOIN files f ON f.id=j.file_id WHERE j.kind='encode' AND j.status='done'""").fetchone()
+        return {
+            "counts": counts,
+            "remaining_duration": remaining[0],
+            "remaining_size": remaining[1],
+            "avg_speed": perf[0] / perf[1] if perf[1] > 0 else None,
+            "done_source_size": saved[0],
+            "done_output_size": saved[1],
+        }
+
+    def clear_finished(self) -> int:
+        """Usuwa z listy zadania przerwane/z błędem i wszystkie próbki. Zakodowane zostają –
+        to one mówią, który plik jest już w _gyvt_staging."""
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM jobs WHERE status IN ('failed','cancelled') "
+                "OR (kind='sample' AND status='done')")
+            self._conn.commit()
+            return cur.rowcount
