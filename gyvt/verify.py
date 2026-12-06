@@ -93,10 +93,18 @@ def decode_commands(ffmpeg: str, path: str, mode: str, duration: float) -> list[
             for s in starts]
 
 
+# Komunikaty o kolejności znaczników czasu zgłasza "muxer" testowego wyjścia (null), a nie dekoder –
+# pojawiają się np. gdy oryginał z ShadowPlay ma dwie klatki z tym samym czasem. Obraz dekoduje się
+# poprawnie, więc to nie jest powód do odrzucenia pliku.
+TIMESTAMP_NOISE = ("non monotonically increasing dts", "non monotonous dts", "non-monotonous dts",
+                   "queue input is backward in time", "past duration")
+
+
 def summarize_decode_errors(lines: list[str]) -> str | None:
-    """ffmpeg z -v error wypisuje wyłącznie błędy, więc każda linia to problem."""
+    """ffmpeg z -v error wypisuje wyłącznie błędy – poza szumem o znacznikach czasu każda linia to problem."""
     # "[NULL @ 0x55a4…] Błąd" → "Błąd" – adres w pamięci nic nie mówi
-    useful = [re.sub(r"^\[[^\]]*@ 0x[0-9a-fA-F]+\]\s*", "", l.strip()) for l in lines if l.strip()]
+    useful = [re.sub(r"^\[[^\]]*@ 0x[0-9a-fA-F]+\]\s*", "", l.strip()) for l in lines
+              if l.strip() and not any(n in l.lower() for n in TIMESTAMP_NOISE)]
     if not useful:
         return None
     more = f" (+{len(useful) - 2} kolejnych)" if len(useful) > 2 else ""

@@ -1,6 +1,6 @@
 [project]
 name = "getyourvidtogether"
-version = "0.5.2"
+version = "0.5.3"
 description = "Lokalna aplikacja do skanowania, kompresji i weryfikacji archiwum nagrań z gier."
 readme = "README.md"
 requires-python = ">=3.12"

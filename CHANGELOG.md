@@ -1,5 +1,15 @@
 # Zmiany
 
+## v0.5.3 – 2026-12-06
+
+- Poprawka: klipy ShadowPlay z „czkawką” (dwie klatki z tym samym znacznikiem czasu) nie przechodziły weryfikacji
+  („non monotonically increasing dts”). Kodowanie pomija teraz zdublowaną klatkę (`-fps_mode vfr`, nadal bez
+  wymuszania stałego fps), a weryfikacja nie traktuje komunikatów o znacznikach czasu jako błędu dekodowania.
+  Pliki z tym błędem wystarczy kliknąć **Ponów**.
+- Daty: wynik dostaje teraz także **datę utworzenia** oryginału (Windows), a nie tylko datę modyfikacji, oraz
+  znacznik „Data nośnika” (creation_time), jeśli oryginał go nie miał. Pliki zakodowane i skopiowane wcześniej
+  są poprawiane automatycznie przy pierwszym uruchomieniu tej wersji.
+
 ## v0.5.2 – 2026-12-06
 
 - **Dopisek do nazwy pliku po kompresji** (Kolejka → Ustawienia): np. `_av1` → `klip.DVR_av1.mp4`, gotowe propozycje

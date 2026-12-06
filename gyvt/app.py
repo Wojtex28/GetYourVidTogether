@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import os
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from .config import DATA_DIR, load_config
 from .db import Database
 from .diagnostics import Diagnostics
 from .encode_queue import EncodeQueue
+from .filetimes import copy_times
 from .encoding import STAGING_DIR_NAME, default_output_dir, is_inside, resolve_output_dir, same_file
 from .scanner import Scanner
 
@@ -64,6 +66,31 @@ def _after_encode() -> None:
 
 
 encode_queue.on_encode_done = _after_encode
+
+
+def _fix_existing_dates() -> None:
+    """Jednorazowo (v0.5.3): wyniki zakodowane/skopiowane wcześniej dostają datę utworzenia
+    (i modyfikacji) taką jak oryginał – wcześniej przenoszona była tylko data modyfikacji."""
+    if db.get_settings().get("dates_fixed_v053"):
+        return
+    fixed = 0
+    with db._lock:
+        rows = db._conn.execute(
+            """SELECT f.path, j.output_path FROM jobs j JOIN files f ON f.id = j.file_id
+               WHERE j.status = 'done' AND j.kind IN ('encode', 'copy', 'move') AND j.output_path IS NOT NULL"""
+        ).fetchall()
+    for src, out in rows:
+        try:
+            if os.path.isfile(src) and os.path.isfile(out):
+                copy_times(src, out)
+                fixed += 1
+        except OSError:
+            continue
+    db.set_settings({"dates_fixed_v053": True})
+    logging.getLogger("gyvt").info("Poprawiono daty %d plików w archiwum", fixed)
+
+
+threading.Thread(target=_fix_existing_dates, daemon=True).start()
 
 app = FastAPI(title="GetYourVidTogether", version=__version__)
 
