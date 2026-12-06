@@ -373,6 +373,21 @@ class Database:
                 ).fetchone()
         return dict(row) if row else None
 
+    def claim_next_job(self, include_encodes: bool) -> dict | None:
+        """Jak next_job, ale od razu oznacza zadanie jako 'running' – przy kilku równoległych
+        stanowiskach dwa nie mogą wziąć tego samego pliku."""
+        with self._lock:
+            job = self.next_job(include_encodes)
+            if job is None:
+                return None
+            cur = self._conn.execute("UPDATE jobs SET status='running', started_at=? WHERE id=? AND status='queued'",
+                                     (time.time(), job["id"]))
+            self._conn.commit()
+            if cur.rowcount != 1:
+                return None
+            job["status"] = "running"
+            return job
+
     def update_job(self, job_id: int, **fields: Any) -> None:
         if not fields:
             return

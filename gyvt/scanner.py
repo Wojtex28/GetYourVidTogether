@@ -56,6 +56,9 @@ class Scanner:
         self._cancel = threading.Event()
         self._state: dict[str, Any] = {"running": False}
 
+    def _calibration(self) -> dict | None:
+        return self.db.get_settings().get("calibration")
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             s = dict(self._state)
@@ -160,7 +163,7 @@ class Scanner:
             # Pliki odczytane wcześniej analizujemy ponownie z zapisanych danych –
             # dzięki temu zmiana progów w configu działa bez ponownego czytania dysku.
             self.db.update_analysis([
-                (fid, analyzer.analyze(info, size, self.cfg))
+                (fid, analyzer.analyze(info, size, self.cfg, self._calibration()))
                 for fid, size, info in self.db.infos_for_root(root_id)
             ])
             self.db.touch_root(root_id)
@@ -175,7 +178,7 @@ class Scanner:
         try:
             raw = probe(ffprobe, path)
             info = summarize(raw, st.st_size)
-            result = analyzer.analyze(info, st.st_size, self.cfg)
+            result = analyzer.analyze(info, st.st_size, self.cfg, self._calibration())
             row.update({
                 "probe_ok": 1, "probe_error": None,
                 "info_json": json.dumps(info), "probe_json": json.dumps(raw),

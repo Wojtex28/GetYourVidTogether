@@ -340,3 +340,10 @@ tr.grp-progress .icon, tr.grp-todo .icon { color: var(--accent); }
 tr.grp-attention .icon { color: var(--bad); }
 tr.grp-pending .icon { color: var(--muted); }
 .badge.ok { background: rgba(62,207,142,.18); color: var(--ok); border-color: rgba(62,207,142,.4); }
+
+/* ------------------------------------------------------------ v0.5 */
+.currents.multi { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+.currents.multi .card { margin: 0; }
+@media (max-width: 1100px) { .currents.multi { grid-template-columns: 1fr; } }
+.cur-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.banner.power { display: flex; justify-content: space-between; align-items: center; gap: 16px; }

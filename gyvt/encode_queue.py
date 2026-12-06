@@ -22,6 +22,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -42,8 +43,17 @@ log = logging.getLogger("gyvt.queue")
 SAMPLE_SECONDS = 20.0
 FREE_SPACE_MARGIN = 512 * 1024 * 1024  # zapas na dysku docelowym ponad szacowany rozmiar
 
+MAX_PARALLEL = 3
 DEFAULT_SETTINGS = {"encoder": "auto", "quality": "balanced", "low_priority": True,
-                    "container": "mp4", "verify_mode": "full"}
+                    "container": "mp4", "verify_mode": "full", "parallel": "auto", "after_queue": "none"}
+
+AFTER_QUEUE = {
+    "none": "Nic nie rób",
+    "sleep": "Uśpij komputer",
+    "hibernate": "Hibernuj komputer",
+    "shutdown": "Wyłącz komputer",
+}
+POWER_DELAY = 60  # sekund na anulowanie przed uśpieniem/wyłączeniem
 
 
 @dataclass
@@ -54,6 +64,16 @@ class RunResult:
     aborted: str | None = None  # None | "requeue" | "cancel"
 
 
+@dataclass
+class Slot:
+    """Jedno "stanowisko" kolejki: własny proces ffmpeg, własne bieżące zadanie i postęp."""
+    index: int
+    current: dict[str, Any] | None = None
+    proc: subprocess.Popen | None = None
+    abort: str | None = None  # None | "requeue" | "cancel"
+    event: threading.Event = field(default_factory=threading.Event)  # "jest nowa praca"
+
+
 class EncodeQueue:
     def __init__(self, db: Database, cfg: dict, diagnostics: Diagnostics, samples_dir: Path):
         self.db = db
@@ -61,19 +81,64 @@ class EncodeQueue:
         self.diagnostics = diagnostics
         self.samples_dir = samples_dir
         self._lock = threading.Lock()
-        self._wake = threading.Event()
         self._running = False
-        self._proc: subprocess.Popen | None = None
-        self._abort: str | None = None
-        self._current: dict[str, Any] | None = None
         self._message: dict[str, str] | None = None
+        self._power: dict[str, Any] | None = None  # zaplanowane uśpienie/wyłączenie
         # (czas, id pliku) – UI dociąga tylko pliki, które się zmieniły, zamiast całej listy.
         self._changes: deque[tuple[float, int]] = deque(maxlen=5000)
+        self._tls = threading.local()
+        self._slots = [Slot(i) for i in range(MAX_PARALLEL)]
+        self.on_encode_done = None  # wywoływane po każdym udanym kodowaniu (kalibracja szacunków)
 
         for job in db.reset_interrupted():
             if job.get("output_path") and job["kind"] != "verify":
                 remove_quietly(part_path(Path(job["output_path"])))  # kodowanie i kopia piszą do *.gyvt-part
-        threading.Thread(target=self._loop, name="encode-queue", daemon=True).start()
+        for slot in self._slots:
+            threading.Thread(target=self._loop, args=(slot,), name=f"encode-queue-{slot.index}",
+                             daemon=True).start()
+        threading.Thread(target=self._power_loop, name="power", daemon=True).start()
+
+    # Kod workera odwołuje się do self._current / _proc / _abort – to zawsze dane slotu
+    # bieżącego wątku (każdy wątek kolejki ma swój slot).
+    @property
+    def _slot(self) -> Slot:
+        return self._tls.slot
+
+    @property
+    def _current(self) -> dict[str, Any] | None:
+        return self._tls.slot.current
+
+    @_current.setter
+    def _current(self, value: dict[str, Any] | None) -> None:
+        self._tls.slot.current = value
+
+    @property
+    def _proc(self) -> subprocess.Popen | None:
+        return self._tls.slot.proc
+
+    @_proc.setter
+    def _proc(self, value: subprocess.Popen | None) -> None:
+        self._tls.slot.proc = value
+
+    @property
+    def _abort(self) -> str | None:
+        return self._tls.slot.abort
+
+    @_abort.setter
+    def _abort(self, value: str | None) -> None:
+        self._tls.slot.abort = value
+
+    def parallel(self) -> int:
+        """Ile plików kodować naraz. 'auto': 2 dla NVENC (RTX 40 ma dwa enkodery), 1 dla reszty –
+        SVT-AV1 i tak zajmuje wszystkie rdzenie procesora."""
+        value = self.settings()["parallel"]
+        if value == "auto":
+            enc = self.resolve_encoder()[0] or ""
+            return 2 if enc.endswith("_nvenc") else 1
+        try:
+            return max(1, min(MAX_PARALLEL, int(value)))
+        except (TypeError, ValueError):
+            return 1
 
     # ------------------------------------------------------------------ zmiany dla UI
     def mark_changed(self, *file_ids: int) -> None:
@@ -116,7 +181,16 @@ class EncodeQueue:
                 clean[key] = values[key]
         if "low_priority" in values:
             clean["low_priority"] = bool(values["low_priority"])
+        if "parallel" in values:
+            if str(values["parallel"]) not in ("auto", *[str(i) for i in range(1, MAX_PARALLEL + 1)]):
+                raise ValueError("Nieprawidłowa liczba równoległych kodowań")
+            clean["parallel"] = values["parallel"] if values["parallel"] == "auto" else int(values["parallel"])
+        if "after_queue" in values:
+            if values["after_queue"] not in AFTER_QUEUE:
+                raise ValueError("Nieznana akcja po zakończeniu kolejki")
+            clean["after_queue"] = values["after_queue"]
         self.db.set_settings(clean)
+        self._wake_all()
         return self.settings()
 
     def _diag(self) -> dict:
@@ -140,26 +214,28 @@ class EncodeQueue:
         with self._lock:
             self._running = True
             self._message = None
-        self._wake.set()
+        self._wake_all()
 
     def pause(self) -> None:
         with self._lock:
             self._running = False
 
     def stop_current(self) -> None:
-        """Przerywa bieżący plik (wraca na początek kolejki) i wstrzymuje kolejkę."""
+        """Przerywa bieżące pliki (wracają na początek kolejki) i wstrzymuje kolejkę."""
         with self._lock:
             self._running = False
-            if self._current:
-                self._abort = "requeue"
-                self._kill()
+            for slot in self._slots:
+                if slot.current:
+                    slot.abort = "requeue"
+                    self._kill_slot(slot)
 
     def remove_job(self, job_id: int) -> None:
         with self._lock:
-            if self._current and self._current["job_id"] == job_id:
-                self._abort = "cancel"
-                self._kill()
-                return
+            for slot in self._slots:
+                if slot.current and slot.current["job_id"] == job_id:
+                    slot.abort = "cancel"
+                    self._kill_slot(slot)
+                    return
         job = self.db.get_job(job_id)
         if job and job["status"] != "running":
             self.db.delete_job(job_id)
@@ -172,39 +248,58 @@ class EncodeQueue:
         self.db.delete_job(job_id)
         self.db.add_jobs([job["file_id"]], job["kind"], force=True)
         self.mark_changed(job["file_id"])
-        self._wake.set()
+        self._wake_all()
 
     def notify_added(self, file_ids: list[int]) -> None:
         self.mark_changed(*file_ids)
-        self._wake.set()
+        self._wake_all()
+
+    def _wake_all(self) -> None:
+        for slot in self._slots:
+            slot.event.set()
 
     def _kill(self) -> None:
+        self._kill_slot(self._slot)
+
+    @staticmethod
+    def _kill_slot(slot: Slot) -> None:
         # Wynik przerwanego zadania i tak wyrzucamy, więc nie czekamy na łagodne zamknięcie.
         try:
-            if self._proc and self._proc.poll() is None:
-                self._proc.kill()
+            if slot.proc and slot.proc.poll() is None:
+                slot.proc.kill()
         except OSError:
             pass
 
     # ------------------------------------------------------------------ stan dla UI
     def status(self) -> dict[str, Any]:
         with self._lock:
-            current = dict(self._current) if self._current else None
+            currents = [dict(s.current) for s in self._slots if s.current]
             running = self._running
             message = self._message
+            power = dict(self._power) if self._power else None
+        parallel = self.parallel()
         stats = self.db.queue_stats()
-        speed = stats["avg_speed"]
-        if not speed and current and current.get("kind") == "encode" and current.get("speed"):
-            speed = current["speed"]
+        encoding = [c for c in currents if c.get("kind") == "encode"]
+        speed = stats["avg_speed"]  # sekundy nagrania na sekundę pracy, na jedno stanowisko
+        if not speed and encoding and encoding[0].get("speed"):
+            speed = encoding[0]["speed"]
         eta_total = None
         if speed:
-            eta_total = stats["remaining_duration"] / speed
-            if current and current.get("kind") == "encode" and current.get("eta"):
-                eta_total += current["eta"]
+            eta_total = stats["remaining_duration"] / (speed * parallel)
+            etas = [c["eta"] for c in encoding if c.get("eta")]
+            if etas:
+                eta_total += max(etas)
         enc, ten_bit, warn = self.resolve_encoder()
+        if power:
+            power["seconds_left"] = max(0, int(power["at"] - time.time()))
+            power["label"] = AFTER_QUEUE.get(power["action"], power["action"])
         return {
             "running": running,
-            "current": current,
+            "current": currents[0] if currents else None,
+            "currents": currents,
+            "parallel": parallel,
+            "power": power,
+            "after_queue_options": AFTER_QUEUE,
             "message": message,
             "stats": {**stats, "eta_total": eta_total},
             "settings": self.settings(),
@@ -219,30 +314,97 @@ class EncodeQueue:
         }
 
     # ------------------------------------------------------------------ worker
-    def _loop(self) -> None:
+    def _loop(self, slot: Slot) -> None:
+        self._tls.slot = slot
         while True:
             try:
                 with self._lock:
                     running = self._running
-                job = self.db.next_job(include_encodes=running)
-                if job is None:
-                    if running and not self.db.next_job(include_encodes=True):
-                        with self._lock:
-                            self._running = False
-                            self._message = {"kind": "ok", "text": "Kolejka zakończona – wszystkie pliki przetworzone."}
-                    self._wake.wait(timeout=2)
-                    self._wake.clear()
+                # Stanowiska powyżej ustawionej liczby równoległych kodowań czekają.
+                # Pierwsze stanowisko obsługuje też próbki, gdy kolejka jest wstrzymana.
+                if slot.index >= self.parallel() or (slot.index > 0 and not running):
+                    slot.event.wait(timeout=2)
+                    slot.event.clear()
                     continue
+                job = self.db.claim_next_job(include_encodes=running)
+                if job is None:
+                    self._check_finished()
+                    slot.event.wait(timeout=2)
+                    slot.event.clear()
+                    continue
+                self._wake_all()  # obudź pozostałe stanowiska – może jest więcej pracy
                 try:
                     self._run_job(job)
                 finally:
                     with self._lock:
-                        self._current = None
-                        self._proc = None
+                        slot.current = None
+                        slot.proc = None
+                        slot.abort = None
                     self.mark_changed(job["file_id"])
+                    self._check_finished()
             except Exception:  # worker nie może umrzeć
                 log.exception("Błąd w pętli kolejki")
                 time.sleep(2)
+
+    def _check_finished(self) -> None:
+        """Kolejka skończona = uruchomiona, nic nie czeka i żadne stanowisko nie pracuje."""
+        with self._lock:
+            if not self._running or any(s.current for s in self._slots):
+                return
+        if self.db.next_job(include_encodes=True):
+            return
+        with self._lock:
+            if not self._running or any(s.current for s in self._slots):
+                return
+            self._running = False
+            self._message = {"kind": "ok", "text": "Kolejka zakończona – wszystkie pliki przetworzone."}
+        self._schedule_power_action()
+
+    # ------------------------------------------------------------------ po zakończeniu kolejki
+    def _schedule_power_action(self) -> None:
+        action = self.settings().get("after_queue", "none")
+        if action == "none":
+            return
+        # Jednorazowo: po wykonaniu wraca do "Nic nie rób", żeby jutro nie wyłączyło się przypadkiem.
+        self.db.set_settings({"after_queue": "none"})
+        with self._lock:
+            self._power = {"action": action, "at": time.time() + POWER_DELAY}
+        log.info("Zaplanowano %s za %d s", action, POWER_DELAY)
+
+    def cancel_power_action(self) -> None:
+        with self._lock:
+            self._power = None
+
+    def _power_loop(self) -> None:
+        while True:
+            time.sleep(1)
+            with self._lock:
+                power = self._power
+                due = power and time.time() >= power["at"]
+                if due:
+                    self._power = None
+            if due:
+                self._execute_power(power["action"])
+
+    @staticmethod
+    def _execute_power(action: str) -> None:
+        if sys.platform != "win32":
+            log.warning("Akcja %s działa tylko na Windows – pomijam", action)
+            return
+        commands = {
+            "sleep": ["powershell", "-NoProfile", "-Command",
+                      "Add-Type -AssemblyName System.Windows.Forms;"
+                      "[System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)"],
+            "hibernate": ["shutdown", "/h"],
+            "shutdown": ["shutdown", "/s", "/t", "0"],
+        }
+        cmd = commands.get(action)
+        if cmd:
+            log.info("Wykonuję: %s", action)
+            try:
+                run(cmd, timeout=60)
+            except (OSError, subprocess.SubprocessError) as exc:
+                log.error("Nie udało się wykonać %s: %s", action, exc)
 
     def _fail(self, job: dict, error: str, pause: bool = False, **extra: Any) -> None:
         self.db.update_job(job["id"], status="failed", error=error, finished_at=time.time(), **extra)
@@ -505,6 +667,7 @@ class EncodeQueue:
                                out_size=out_size, speed=media_duration / encode_wall, fps=fps)
             self.db.set_sample_result(f["id"], int(out_size / media_duration * duration), fps, encoder, quality)
             self._extract_original_fragment(bins.ffmpeg, f, sample_range)
+            self._notify_done()
             return
 
         # --- weryfikacja przed nadaniem właściwej nazwy
@@ -530,6 +693,7 @@ class EncodeQueue:
                            speed=media_duration / total_wall if total_wall > 0 else None, fps=fps,
                            verify_status="passed", verified_at=now)
         self._drop_superseded_copy(f, final, out_dir)
+        self._notify_done()
         log.info("Gotowe: %s → %s (%.1f MB)", f["rel_path"], final, out_size / 1e6)
 
     # ------------------------------------------------------------------ kopie i przeniesienia
@@ -623,6 +787,13 @@ class EncodeQueue:
         wall = time.time() - started
         self.db.update_job(job["id"], status="done", finished_at=time.time(), progress=1.0, out_size=size,
                            speed=(size / wall) if wall > 0 else None)
+
+    def _notify_done(self) -> None:
+        if self.on_encode_done:
+            try:
+                self.on_encode_done()
+            except Exception:
+                log.exception("Błąd po zakończeniu kodowania")
 
     def _drop_superseded_copy(self, f: dict, final: Path, out_dir: str) -> None:
         """Jeśli wcześniej do archiwum trafiła kopia oryginału (np. "skopiuj też nieskompresowane"),

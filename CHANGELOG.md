@@ -1,5 +1,18 @@
 # Zmiany
 
+## v0.5.0 – 2026-12-06
+
+Szybciej i wygodniej przy długich kolejkach.
+
+- **Równoległe kodowania**: 1–3 pliki naraz, domyślnie „Automatycznie” = 2 dla kart NVIDIA (RTX 40 ma dwa
+  enkodery NVENC), 1 dla procesora. Każde bieżące zadanie ma własną kartę z postępem; „Przerwij bieżący”
+  zatrzymuje wszystkie i odkłada je z powrotem do kolejki. Czas do końca kolejki uwzględnia równoległość.
+- **Po zakończeniu kolejki**: nic / uśpij / hibernuj / wyłącz komputer. Działa jednorazowo – po wykonaniu
+  wraca do „Nic nie rób” – i daje 60 s na anulowanie (baner z przyciskiem **Anuluj**).
+- **Kalibracja szacunków**: gdy w danej rozdzielczości będzie co najmniej 5 zakodowanych plików (albo próbek),
+  szacunki „Po kompr.” i rekomendacje liczą się z mediany Twoich prawdziwych wyników zamiast z tabeli.
+  Przeliczają się same po kolejnych plikach i po zmianie enkodera/jakości.
+
 ## v0.4.0 – 2026-12-06
 
 „Ready to go” – kompletne archiwum – i nowy układ interfejsu.

@@ -14,7 +14,9 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, archive
+import threading
+
+from . import __version__, analyzer, archive, calibration
 from .config import DATA_DIR, load_config
 from .db import Database
 from .diagnostics import Diagnostics
@@ -30,6 +32,38 @@ db = Database(DATA_DIR / "gyvt.sqlite3")
 scanner = Scanner(db, cfg)
 diagnostics = Diagnostics(cfg, DATA_DIR / "diagnostics.json")
 encode_queue = EncodeQueue(db, cfg, diagnostics, SAMPLES_DIR)
+
+_calib_lock = threading.Lock()
+_calib_counter = {"n": 0}
+
+
+def recalibrate() -> dict:
+    """Przelicza kalibrację dla obecnego enkodera i jakości, potem szacunki wszystkich plików."""
+    with _calib_lock:
+        encoder = encode_queue.resolve_encoder()[0] or ""
+        quality = encode_queue.settings()["quality"]
+        calib = calibration.compute(calibration.rows_from_db(db, encoder, quality), encoder, quality)
+        old = db.get_settings().get("calibration") or {}
+        db.set_settings({"calibration": calib})
+        if old.get("buckets") == calib["buckets"] and old.get("encoder") == encoder and old.get("quality") == quality:
+            return calib  # nic się nie zmieniło w szacunkach
+        changed: list[int] = []
+        for r in db.list_roots():
+            updates = [(fid, analyzer.analyze(info, size, cfg, calib)) for fid, size, info in db.infos_for_root(r["id"])]
+            db.update_analysis(updates)
+            changed += [fid for fid, _ in updates]
+        encode_queue.mark_changed(*changed)
+        return calib
+
+
+def _after_encode() -> None:
+    # Na początku przeliczaj po każdym pliku (szybko łapiemy kalibrację), potem co 5.
+    _calib_counter["n"] += 1
+    if _calib_counter["n"] <= 10 or _calib_counter["n"] % 5 == 0:
+        threading.Thread(target=recalibrate, daemon=True).start()
+
+
+encode_queue.on_encode_done = _after_encode
 
 app = FastAPI(title="GetYourVidTogether", version=__version__)
 
@@ -57,6 +91,8 @@ class SettingsRequest(BaseModel):
     low_priority: bool | None = None
     container: str | None = None
     verify_mode: str | None = None
+    parallel: str | int | None = None
+    after_queue: str | None = None
 
 
 class CompleteRequest(BaseModel):
@@ -263,6 +299,10 @@ def scan_cancel():
 @app.get("/api/queue")
 def queue_status(since: float | None = None):
     out = {**encode_queue.status(), **db.list_jobs()}
+    calib = db.get_settings().get("calibration") or {}
+    out["calibration"] = {"encoder": calib.get("encoder"), "quality": calib.get("quality"),
+                          "buckets": calib.get("buckets") or {}, "counts": calib.get("counts") or {},
+                          "min_samples": calibration.MIN_SAMPLES}
     if since is not None:
         out["changed_files"] = encode_queue.changes_since(since)
     return out
@@ -328,10 +368,20 @@ def get_settings():
 
 @app.put("/api/settings")
 def put_settings(req: SettingsRequest):
+    values = req.model_dump(exclude_none=True)
     try:
-        return encode_queue.update_settings(req.model_dump(exclude_none=True))
+        result = encode_queue.update_settings(values)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    if "encoder" in values or "quality" in values:
+        threading.Thread(target=recalibrate, daemon=True).start()  # szacunki dla nowych ustawień
+    return result
+
+
+@app.post("/api/power/cancel")
+def power_cancel():
+    encode_queue.cancel_power_action()
+    return {"ok": True}
 
 
 @app.get("/api/samples/{file_id}")

@@ -78,6 +78,14 @@ W obu przypadkach sprawdzana jest też długość i komplet ścieżek audio/napi
 Enkodery AMD (AMF) i Intel (QSV) kodują w trybie docelowego bitrate (wyliczonego z tej samej tabeli
 co szacunki), bo ich skale jakości różnią się między sterownikami.
 
+## Długie kolejki (v0.5)
+
+- **Równoległe kodowania** – w ustawieniach kolejki. Na karcie NVIDIA RTX 40 „Automatycznie” koduje 2 pliki naraz
+  (karta ma dwa enkodery). Przy kodowaniu procesorem (SVT-AV1) zostaw 1 – i tak używa wszystkich rdzeni.
+- **Po zakończeniu kolejki** – uśpij, hibernuj albo wyłącz komputer. Jednorazowo, z 60 s na anulowanie.
+- **Kalibracja szacunków** – po 5 zakodowanych plikach w danej rozdzielczości szacunki i rekomendacje
+  liczą się z Twoich realnych wyników (informacja pod tabelą Nagrań i w ustawieniach kolejki).
+
 ## Kompletne archiwum (v0.4)
 
 Zakładka **Archiwum docelowe** pokazuje, ile nagrań jest już w folderze docelowym i czego jeszcze brakuje.
@@ -112,8 +120,8 @@ To szacunek – dokładne liczby da próbne kodowanie fragmentu (planowane).
 - ~~**v0.2** – kolejka i kodowanie, próbki~~ ✔
 - ~~**v0.3** – weryfikacja, folder docelowy, MP4~~ ✔
 - ~~**v0.4** – kompletne archiwum, drzewo folderów, skąd → dokąd~~ ✔
-- Później: dwa kodowania naraz (RTX 40 ma dwa enkodery NVENC), kalibracja szacunków z prawdziwych wyników,
-  harmonogram / uśpienie po zakończeniu, VMAF.
+- ~~**v0.5** – równoległe kodowania, akcja po kolejce, kalibracja szacunków~~ ✔
+- Później: harmonogram (np. tylko w nocy), VMAF, EXE z ikoną w zasobniku.
 
 ## Dla dewelopera
 
@@ -128,6 +136,7 @@ gyvt/
   encode_queue.py kolejka: kodowanie → weryfikacja → nazwa, próbki (worker w tle)
   verify.py       sprawdzanie wyniku (długość, ścieżki, dekodowanie)
   archive.py      stan każdego nagrania względem folderu docelowego, raport
+  calibration.py  szacunki z mediany Twoich zakodowanych plików
   ffmpeg.py       uruchamianie ffmpeg/ffprobe, parsowanie wyników
   db.py           SQLite + migracje schematu
   static/         panel: index.html, app.js, style.css, Alpine.js (bez budowania)

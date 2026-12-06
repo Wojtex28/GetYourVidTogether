@@ -24,6 +24,7 @@ Moduły: `__main__.py` (start, otwarcie przeglądarki), `app.py` (API + statyczn
 `encoding.py` (komenda ffmpeg: mapowanie ścieżek, jakość, enkodery, kolor; wybór MP4/MKV; folder docelowy i ścieżki wyników),
 `encode_queue.py` (worker: kodowanie do `*.gyvt-part.<ext>` → weryfikacja → rename; próbki mają pierwszeństwo; zadania `verify` dla starszych wyników; reset po restarcie),
 `verify.py` (sprawdzenie struktury: długość/ścieżki; komendy dekodowania pełne/szybkie),
+`calibration.py` (mediana bpp z zakończonych encode/sample dla bieżącego enkodera+jakości per rozdzielczość, min. 5 → zastępuje tabelę w analyzer; przeliczane po kodowaniach i zmianie ustawień, zapis w settings.calibration),
 `archive.py` (stan pliku względem folderu docelowego: ready/copied/in_progress/to_copy/to_move/needs_verify/verify_failed/encode_failed/missing/pending; plan i raport CSV).
 - Zadania w `jobs.kind`: `encode`, `sample`, `verify`, `copy` (oryginał bez zmian do archiwum), `move` (wynik z `_gyvt_staging` → folder docelowy; tylko z `_gyvt_staging`!).
 - Wyniki: `<folder docelowy>/<podfoldery>/klip.mp4`. Folder docelowy per zeskanowany folder (`roots.output_dir`, NULL = domyślny obok: `<nazwa> (skompresowane)`, dla całego dysku `<dysk>\_gyvt_skompresowane`). Plik pod właściwą nazwą = zweryfikowany. v0.2 pisała do `<folder>/_gyvt_staging` – „Dokończ archiwum” (v0.4) przenosi je do folderu docelowego.
@@ -44,13 +45,16 @@ Moduły: `__main__.py` (start, otwarcie przeglądarki), `app.py` (API + statyczn
   Przetestowane w chmurze tylko na libsvtav1 (brak GPU) – NVENC/AMF/QSV czekają na test u Wojciecha.
 - **v0.3.0 – gotowe**: folder docelowy (zmiana w UI), MP4 domyślnie (fallback MKV gdy ścieżki się nie mieszczą, nazwy ścieżek audio jako handler_name), weryfikacja przed nadaniem nazwy (pełna/szybka) + weryfikacja wyników v0.2, filtr po folderze, stronicowanie listy zadań i odświeżanie tylko zmienionych plików (`/api/queue?since=`, `/api/files?ids=`).
 - **v0.4.0 – gotowe**: zakładka Archiwum docelowe (plan, Dokończ archiwum: copy/move/verify, raport CSV), zakładka Nagrania z drzewem folderów (postęp „gotowe”), pasek zaznaczenia, Skąd → Dokąd w szczegółach (`/api/files/{id}/plan`). Po zakodowaniu pliku, który wcześniej trafił do archiwum jako kopia, kopia jest usuwana (tylko w folderze docelowym).
+- **v0.5.0 – gotowe**: równoległe kodowania (sloty w `encode_queue.py`: każdy wątek ma `Slot` z własnym procesem/postępem, dostęp przez `self._current/_proc/_abort` = property na slot wątku; `db.claim_next_job` atomowo), ustawienie `parallel` (auto = 2 dla *_nvenc), `after_queue` (sleep/hibernate/shutdown, jednorazowo, 60 s na anulowanie, `/api/power/cancel`), kalibracja szacunków.
+- Pomiar u Wojciecha (v0.2, 1 kodowanie): 90-min nagranie 50 GB → 7 GB w ok. 23 min (≈3,9× czasu rzeczywistego, av1_nvenc).
 - Uwagi Wojciecha do UX: przy 3 tys. plików jedna lista jest ciężka – rozwijać UI w stronę drzewa folderów i wyraźnego „skąd → dokąd”, żeby przy operacjach na plikach się nie pogubić.
 
 ## Plan (uzgodnione założenia)
 - ~~**v0.2 – kodowanie**~~ (zrobione): kolejka zaznaczonych plików → `_gyvt_staging/` (ta sama struktura folderów). Jeden worker, postęp z `-progress pipe:1`, fps/ETA, wznawianie po restarcie, anulowanie. Wybór enkodera (domyślnie polecany z diagnostyki) i jakości. Próbne kodowanie fragmentu (~20 s) dla realnego rozmiaru.
 - ~~**v0.3 – weryfikacja**~~ (zrobione, VMAF jeszcze nie).
 - ~~**v0.4 – „Ready to go” + UX**~~ (zrobione). **Oryginały zostają nietknięte** – usuwa je użytkownik sam.
-- Dalej: 2 równoległe kodowania (2× NVENC), kalibracja szacunków z prawdziwych wyników/próbek, harmonogram/uśpienie po kolejce, VMAF.
+- ~~v0.5: 2 równoległe kodowania, kalibracja, akcja po kolejce~~ (zrobione).
+- Dalej: harmonogram (np. tylko w nocy / gdy nie grasz), VMAF, EXE + ikona w zasobniku.
 
 Domyślne ustawienia kodowania (do potwierdzenia testami):
 - AV1: `libsvtav1 -preset 5..6 -crf ~30` (1080p ~28–30, 1440p/4K ~30–34), `-svtav1-params tune=0:film-grain=0`; GPU: `av1_nvenc -preset p7 -tune hq -rc vbr -cq ~30 -b:v 0 -multipass fullres`.

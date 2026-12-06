@@ -40,6 +40,15 @@
     </div>
   </template>
 
+  <!-- zaplanowane uśpienie / wyłączenie -->
+  <template x-if="queue.power">
+    <div class="banner warn power">
+      <div><strong x-text="queue.power.label + ' za ' + queue.power.seconds_left + ' s'"></strong>
+        – kolejka zakończona.</div>
+      <button class="btn" @click="cancelPower()">Anuluj</button>
+    </div>
+  </template>
+
   <template x-if="toast">
     <div class="toast" :class="toast.kind" x-text="toast.text" @click="toast = null"></div>
   </template>
@@ -382,6 +391,7 @@
         <p class="footnote">
           Szacunki są orientacyjne: liczone z bitrate i rozdzielczości dla AV1. ✓ = rozmiar z próbnego kodowania,
           ● = rzeczywisty rozmiar po kodowaniu. Wyniki trafiają do folderu docelowego (powyżej) – oryginały nie są ruszane.
+          <br><span x-text="calibrationText()"></span>
         </p>
         </div><!-- /lib-main -->
       </div>
@@ -492,11 +502,36 @@
           </label>
         </div>
         <p class="small muted hint" x-text="settingHint()"></p>
+        <div class="field-row">
+          <label class="field">
+            <span>Równoległe kodowania</span>
+            <select x-model="settingsForm.parallel" @change="saveSettings()">
+              <option value="auto" x-text="'Automatycznie (' + (queue.parallel || 1) + ')'"></option>
+              <option value="1">1 plik naraz</option>
+              <option value="2">2 pliki naraz</option>
+              <option value="3">3 pliki naraz</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Po zakończeniu kolejki</span>
+            <select x-model="settingsForm.after_queue" @change="saveSettings()">
+              <template x-for="(label, key) in (queue.after_queue_options || {})" :key="key">
+                <option :value="key" x-text="label"></option>
+              </template>
+            </select>
+          </label>
+        </div>
+        <p class="small muted hint">
+          Karta NVIDIA RTX 40 ma dwa enkodery – „Automatycznie” koduje wtedy 2 pliki naraz; procesor (SVT-AV1) – 1.
+          <span x-show="settingsForm.after_queue && settingsForm.after_queue !== 'none'">
+            Akcja po kolejce wykona się jeden raz, z 60 s na anulowanie, i wróci do „Nic nie rób”.</span>
+        </p>
         <label class="check small">
           <input type="checkbox" x-model="settingsForm.low_priority" @change="saveSettings()">
           Niski priorytet (komputer zostaje używalny podczas kodowania)
         </label>
         <p class="small bad-text" x-show="queue.encoder_warning" x-text="queue.encoder_warning"></p>
+        <p class="small muted" x-text="calibrationText()"></p>
         <p class="small muted">
           Wyjście: <span x-text="queue.effective_encoder || '?'"></span>,
           <span x-text="queue.effective_ten_bit ? '10-bit' : '8-bit'"></span>,
@@ -507,31 +542,32 @@
       </div>
     </div>
 
-    <!-- bieżące zadanie -->
-    <template x-if="queue.current">
-      <div class="card current">
-        <div class="row between">
-          <div>
-            <span class="tag" :class="{verify: queue.current.phase === 'verify'}"
-                  x-text="currentTag()"></span>
-            <strong x-text="baseName(queue.current.rel_path)"></strong>
-            <span class="muted small" x-text="dirName(queue.current.rel_path)"></span>
+    <!-- bieżące zadania (przy równoległym kodowaniu kilka naraz) -->
+    <div class="currents" :class="{multi: (queue.currents || []).length > 1}">
+      <template x-for="c in (queue.currents || [])" :key="c.job_id">
+        <div class="card current">
+          <div class="row between">
+            <div class="cur-title">
+              <span class="tag" :class="{verify: c.phase === 'verify'}" x-text="currentTag(c)"></span>
+              <strong x-text="baseName(c.rel_path)"></strong>
+              <span class="muted small" x-text="dirName(c.rel_path)"></span>
+            </div>
+            <span class="big-pct" x-text="Math.floor((c.progress || 0) * 100) + '%'"></span>
           </div>
-          <span class="big-pct" x-text="Math.floor((queue.current.progress || 0) * 100) + '%'"></span>
+          <div class="bar"><div :style="'width:' + ((c.progress || 0) * 100) + '%'"></div></div>
+          <div class="row small muted current-meta">
+            <span x-show="c.encoder" x-text="c.encoder + ' · ' + qualityLabel(c.quality)"></span>
+            <span x-show="c.rate" x-text="fmtBytes(c.rate) + '/s'"></span>
+            <span x-show="c.fps" x-text="Math.round(c.fps) + ' fps'"></span>
+            <span x-show="c.speed" x-text="nf2(c.speed) + '× czasu rzeczywistego'"></span>
+            <span x-show="c.eta != null" x-text="'zostało ' + fmtEta(c.eta)"></span>
+            <span x-show="c.out_size" x-text="'zapisano ' + fmtBytes(c.out_size)"></span>
+            <span x-show="['copy','move'].includes(c.kind)" class="path" x-text="'→ ' + c.output_path"></span>
+            <span x-show="c.est_final" x-text="'szac. wynik ' + fmtBytes(c.est_final) + ' (z ' + fmtBytes(c.source_size) + ')'"></span>
+          </div>
         </div>
-        <div class="bar"><div :style="'width:' + ((queue.current.progress || 0) * 100) + '%'"></div></div>
-        <div class="row small muted current-meta">
-          <span x-show="queue.current.encoder" x-text="queue.current.encoder + ' · ' + qualityLabel(queue.current.quality)"></span>
-          <span x-show="queue.current.rate" x-text="fmtBytes(queue.current.rate) + '/s'"></span>
-          <span x-show="queue.current.fps" x-text="Math.round(queue.current.fps) + ' fps'"></span>
-          <span x-show="queue.current.speed" x-text="nf2(queue.current.speed) + '× czasu rzeczywistego'"></span>
-          <span x-show="queue.current.eta != null" x-text="'zostało ' + fmtEta(queue.current.eta)"></span>
-          <span x-show="queue.current.out_size" x-text="'zapisano ' + fmtBytes(queue.current.out_size)"></span>
-          <span x-show="['copy','move'].includes(queue.current.kind)" class="path" x-text="'→ ' + queue.current.output_path"></span>
-          <span x-show="queue.current.est_final" x-text="'szac. wynik ' + fmtBytes(queue.current.est_final) + ' (z ' + fmtBytes(queue.current.source_size) + ')'"></span>
-        </div>
-      </div>
-    </template>
+      </template>
+    </div>
 
     <!-- lista zadań -->
     <div class="card">

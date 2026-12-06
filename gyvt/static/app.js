@@ -50,7 +50,8 @@ function gyvt() {
     openId: null,
     toast: null,
     queue: { running: false, current: null, stats: { counts: {} }, jobs: [], qualities: {}, settings: null },
-    settingsForm: { encoder: "auto", quality: "balanced", low_priority: true, container: "mp4", verify_mode: "full" },
+    settingsForm: { encoder: "auto", quality: "balanced", low_priority: true, container: "mp4", verify_mode: "full",
+                    parallel: "auto", after_queue: "none" },
     _since: null,
     folder: "",
     treeNodes: [],
@@ -326,7 +327,9 @@ function gyvt() {
       try { q = await api("GET", "/api/queue" + (since != null ? "?since=" + since : "")); } catch (_) { return; }
       this.queue = q;
       this._since = q.now;
-      if (first && q.settings) this.settingsForm = { ...q.settings };
+      if (first && q.settings) this.settingsForm = { ...q.settings, parallel: String(q.settings.parallel) };
+      // Akcja po kolejce jest jednorazowa – serwer sam ją kasuje po wykonaniu, pokaż to w formularzu.
+      if (q.settings && this.settingsForm.after_queue !== q.settings.after_queue) this.settingsForm.after_queue = q.settings.after_queue;
       if (first || since == null || !this.rootId) return;
       // Odśwież w Archiwum tylko pliki, których dotyczyły zmiany w kolejce.
       const changed = q.changed_files;
@@ -404,8 +407,8 @@ function gyvt() {
     stateIcon(st) {
       return { done: "✓", progress: "⧗", todo: "→", attention: "!", pending: "…" }[st.group] || "";
     },
-    currentTag() {
-      const c = this.queue.current;
+    currentTag(c) {
+      c = c || this.queue.current;
       if (!c) return "";
       if (c.kind === "sample") return "PRÓBKA";
       if (c.kind === "copy") return "KOPIOWANIE";
@@ -435,7 +438,19 @@ function gyvt() {
       return { queued: c.queued || 0, running: c.running || 0, done: c.done || 0, failed: c.failed || 0 };
     },
     queueActiveCount() {
-      return (this.queue.queued_total || 0) + (this.queue.current ? 1 : 0);
+      return (this.queue.queued_total || 0) + (this.queue.currents || []).length;
+    },
+    async cancelPower() {
+      try { await api("POST", "/api/power/cancel"); await this.pollQueue(); this.notify("Anulowano."); }
+      catch (e) { this.notify(e.message, "bad"); }
+    },
+    calibrationText() {
+      const c = this.queue.calibration;
+      if (!c) return "";
+      const names = { "720": "720p", "1080": "1080p", "1440": "1440p", "2160": "4K", max: "powyżej 4K" };
+      const done = Object.entries(c.buckets || {}).map(([b, v]) => `${names[b] || b} (${v.n} plików)`);
+      if (done.length) return `Szacunki skalibrowane na Twoich wynikach (${c.encoder}, ${this.qualityLabel(c.quality)}): ${done.join(", ")}. Reszta – z tabeli.`;
+      return `Szacunki z tabeli – po ${c.min_samples} zakodowanych plikach w danej rozdzielczości aplikacja przełączy się na Twoje realne wyniki.`;
     },
 
     async queueAction(action) {
@@ -461,7 +476,7 @@ function gyvt() {
     async saveSettings() {
       try {
         const s = await api("PUT", "/api/settings", this.settingsForm);
-        this.settingsForm = { ...s };
+        this.settingsForm = { ...s, parallel: String(s.parallel) };
         await this.pollQueue();
       } catch (e) { this.notify(e.message, "bad"); }
     },
@@ -514,8 +529,8 @@ function gyvt() {
     sumEst(list) { return list.reduce((a, f) => a + (this.estSize(f) || f.size || 0), 0); },
 
     _live(fileId) {
-      const c = this.queue.current;
-      if (!c || c.file_id !== fileId || c.kind === "sample") return null;
+      const c = (this.queue.currents || []).find((x) => x.file_id === fileId && x.kind !== "sample");
+      if (!c || ["copy", "move"].includes(c.kind)) return null;
       return `${c.phase === "verify" ? "Weryfikacja" : "Kodowanie"} ${Math.floor((c.progress || 0) * 100)}%`;
     },
     jobLabel(f) {
@@ -536,9 +551,10 @@ function gyvt() {
     },
     jobStatusLabel(j) {
       if (j.status === "running") {
-        const c = this.queue.current;
-        if (!c || c.job_id !== j.id) return "Start…";
-        const what = j.kind === "sample" ? "Próbka" : (c.phase === "verify" ? "Weryfikacja" : "Kodowanie");
+        const c = (this.queue.currents || []).find((x) => x.job_id === j.id);
+        if (!c) return "Start…";
+        const what = { sample: "Próbka", copy: "Kopiowanie", move: "Przenoszenie" }[j.kind] ||
+          (c.phase === "verify" ? "Weryfikacja" : "Kodowanie");
         return `${what} ${Math.floor((c.progress || 0) * 100)}%`;
       }
       if (j.status === "done") {

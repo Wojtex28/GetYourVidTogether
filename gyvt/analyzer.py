@@ -31,7 +31,17 @@ def _target_bpp(height: int, table: dict[str, float]) -> float:
     return float(table["max"])
 
 
-def analyze(info: dict[str, Any], file_size: int, cfg: dict) -> dict[str, Any]:
+def _bucket(height: int) -> str:
+    for limit in ("720", "1080", "1440", "2160"):
+        if height <= int(limit):
+            return limit
+    return "max"
+
+
+def analyze(info: dict[str, Any], file_size: int, cfg: dict,
+            calibration: dict[str, Any] | None = None) -> dict[str, Any]:
+    """calibration = wynik calibration.compute() – jeśli ma dane dla tej rozdzielczości,
+    zastępuje wartość z tabeli w config.toml."""
     acfg = cfg["analysis"]
     notes: list[str] = []
 
@@ -58,7 +68,12 @@ def analyze(info: dict[str, Any], file_size: int, cfg: dict) -> dict[str, Any]:
         notes.append("Bitrate wideo oszacowany z rozmiaru pliku")
 
     bpp = vbr / (w * h * fps)
-    target_bitrate = min(vbr, _target_bpp(h, acfg["target_bpp"]) * w * h * fps)
+    target_bpp = _target_bpp(h, acfg["target_bpp"])
+    calib = ((calibration or {}).get("buckets") or {}).get(_bucket(h))
+    if calib:
+        target_bpp = calib["bpp"]
+        notes.append(f"Szacunek z {calib['n']} Twoich zakodowanych plików w tej rozdzielczości")
+    target_bitrate = min(vbr, target_bpp * w * h * fps)
 
     video_bytes = vbr * duration / 8
     other_bytes = max(file_size - video_bytes, 0)  # audio, napisy, narzut kontenera
