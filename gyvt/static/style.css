@@ -362,3 +362,34 @@ tr.grp-pending .icon { color: var(--muted); }
 .queue-left { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .queue-left .currents { display: flex; flex-direction: column; gap: 16px; }
 .queue-left .currents .card { margin: 0; }
+
+/* ------------------------------------------------------------ v0.5.4: dokładniejsze drzewo folderów */
+.lib-layout { grid-template-columns: auto minmax(0, 1fr); }
+.tree { resize: horizontal; overflow: auto; min-width: 220px; max-width: 700px; }
+.tree-tools { display: flex; gap: 4px; }
+.tree-tools button { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 5px;
+                     font: inherit; font-size: .72rem; padding: 1px 6px; cursor: pointer; text-transform: none; letter-spacing: 0; }
+.tree-tools button:hover { color: var(--text); border-color: #3a4150; }
+.tree-item { --depth: 0; padding-left: calc(10px + var(--depth) * 16px);
+             background-image: repeating-linear-gradient(to right, transparent 0 7px, var(--line) 7px 8px, transparent 8px 16px);
+             background-size: calc(var(--depth) * 16px) 100%; background-position: 10px 0; background-repeat: no-repeat; }
+.tree-item.root { --depth: 0; background-image: none; font-weight: 600; margin-bottom: 2px; }
+.tree-item.ancestor .t-label { color: var(--accent); }
+.t-name { white-space: normal; overflow: visible; align-items: flex-start; }
+.t-label { overflow-wrap: anywhere; }
+.t-icon { color: var(--accent); margin-right: 4px; }
+.t-toggle.leaf { color: var(--line); }
+.t-bar { display: flex; }
+.t-bar > span { display: block; height: 100%; }
+.t-bar > span.ok { background: var(--ok); }
+.t-bar > span.q { background: var(--accent-2); }
+.tree-legend { display: flex; flex-direction: column; gap: 3px; padding: 10px 10px 4px; border-top: 1px solid var(--line); margin-top: 6px; }
+.tree-legend i { display: inline-block; width: 10px; height: 4px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.tree-legend i.ok { background: var(--ok); }
+.tree-legend i.q { background: var(--accent-2); }
+.crumb { flex-wrap: wrap; gap: 4px; }
+.crumb-part { display: inline-flex; align-items: center; gap: 4px; }
+.crumb-seg { background: none; border: 0; color: var(--muted); font: inherit; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
+.crumb-seg:hover { color: var(--text); background: var(--panel-2); }
+.crumb-seg.last { color: var(--text); font-weight: 600; }
+.crumb-progress { margin-left: 10px; }

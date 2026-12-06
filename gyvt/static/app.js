@@ -55,7 +55,8 @@ function gyvt() {
     _since: null,
     folder: "",
     treeNodes: [],
-    treeAll: { count: 0, ready: 0 },
+    treeAll: { count: 0, ready: 0, queued: 0 },
+    treeWidth: 300,
     _treeMap: new Map(),
     expanded: {},
     openPlan: null,
@@ -90,6 +91,7 @@ function gyvt() {
 
     async init() {
       this.$watch("files", () => this.rebuildTree());
+      this.initTreeResize();
       try {
         this.meta = await api("GET", "/api/info");
         this.diag = await api("GET", "/api/diagnostics");
@@ -210,10 +212,11 @@ function gyvt() {
     // Drzewo folderów: liczone raz przy każdej zmianie listy plików (nie przy każdym rysowaniu).
     rebuildTree() {
       const nodes = new Map();
-      const all = { count: 0, ready: 0 };
+      const all = { count: 0, ready: 0, queued: 0 };
       for (const f of this.files) {
         const ready = this.isReady(f);
-        all.count++; if (ready) all.ready++;
+        const queued = !ready && this.isActive(f);
+        all.count++; if (ready) all.ready++; if (queued) all.queued++;
         const parts = this.relOf(f).split("/");
         parts.pop();
         let path = "";
@@ -222,11 +225,11 @@ function gyvt() {
           path = path ? path + "/" + parts[i] : parts[i];
           let n = nodes.get(path);
           if (!n) {
-            n = { path, name: parts[i], depth: i, parent, count: 0, size: 0, ready: 0, children: 0 };
+            n = { path, name: parts[i], depth: i, parent, count: 0, size: 0, ready: 0, queued: 0, children: 0 };
             nodes.set(path, n);
             if (parent && nodes.get(parent)) nodes.get(parent).children++;
           }
-          n.count++; n.size += f.size || 0; if (ready) n.ready++;
+          n.count++; n.size += f.size || 0; if (ready) n.ready++; if (queued) n.queued++;
         }
       }
       this._treeMap = nodes;
@@ -244,10 +247,52 @@ function gyvt() {
       });
     },
     toggleNode(path) { this.expanded = { ...this.expanded, [path]: !this.expanded[path] }; },
+    expandAll(open) {
+      const next = {};
+      if (open) for (const n of this.treeNodes) if (n.children) next[n.path] = true;
+      this.expanded = next;
+    },
     setFolder(path) {
       this.folder = path;
       this.limit = 300;
-      if (path && (this._treeMap.get(path) || {}).children) this.expanded = { ...this.expanded, [path]: true };
+      // Rozwiń folder i wszystkich jego rodziców – zaznaczony folder zawsze widać w drzewie.
+      const next = { ...this.expanded };
+      let p = path;
+      while (p) {
+        if ((this._treeMap.get(p) || {}).children || p !== path) next[p] = true;
+        p = (this._treeMap.get(p) || {}).parent;
+      }
+      this.expanded = next;
+    },
+    isActive(f) {
+      return ["queued", "running"].includes(f.job_status) || ["queued", "running"].includes(f.archive_status);
+    },
+    isAncestor(path) { return !!this.folder && this.folder.startsWith(path + "/"); },
+    folderNode() { return this.folder ? this._treeMap.get(this.folder) : this.treeAll; },
+    crumbs() {
+      if (!this.folder) return [];
+      const parts = this.folder.split("/");
+      return parts.map((name, i) => ({ name, path: parts.slice(0, i + 1).join("/") }));
+    },
+    progressLabel(n) {
+      return `${n.ready}/${n.count}` + (n.size != null ? ` · ${this.fmtBytes(n.size)}` : ` · ${this.fmtBytes(this.sum(this.files, "size"))}`);
+    },
+    progressTitle(n) {
+      const p = Math.floor(this.pct(n.ready, n.count));
+      return `gotowe ${n.ready} z ${n.count} (${p}%)` + (n.queued ? `, w kolejce/w trakcie ${n.queued}` : "");
+    },
+    initTreeResize() {
+      try { const w = Number(localStorage.getItem("gyvt.treeWidth")); if (w >= 220 && w <= 700) this.treeWidth = w; } catch (_) { /* brak localStorage */ }
+      const save = () => {
+        const el = this.$refs.tree;
+        if (!el) return;
+        const w = Math.round(el.getBoundingClientRect().width);
+        if (w >= 220 && w !== this.treeWidth) {
+          this.treeWidth = w;
+          try { localStorage.setItem("gyvt.treeWidth", String(w)); } catch (_) { /* ignoruj */ }
+        }
+      };
+      document.addEventListener("mouseup", save);
     },
     scoped() {
       if (this.folder === "") return this.files;

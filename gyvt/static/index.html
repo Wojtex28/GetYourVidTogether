@@ -124,34 +124,53 @@
     <template x-if="rootId && files.length">
       <div class="lib-layout">
         <!-- drzewo folderów -->
-        <aside class="tree">
+        <aside class="tree" x-ref="tree" :style="'width:' + treeWidth + 'px'">
           <div class="tree-head">
             <span>Foldery</span>
-            <span class="muted small" title="Zielony pasek: gotowe w archiwum docelowym">postęp</span>
+            <span class="tree-tools">
+              <button title="Rozwiń wszystkie foldery" @click="expandAll(true)">rozwiń</button>
+              <button title="Zwiń wszystkie foldery" @click="expandAll(false)">zwiń</button>
+            </span>
           </div>
-          <button class="tree-item" :class="{active: folder === ''}" @click="setFolder('')">
-            <span class="t-name">Wszystkie</span>
-            <span class="t-meta" x-text="files.length + ' · ' + fmtBytes(sum(files, 'size'))"></span>
-            <span class="t-bar"><span :style="'width:' + pct(treeAll.ready, treeAll.count) + '%'"></span></span>
+          <button class="tree-item root" :class="{active: folder === ''}" @click="setFolder('')"
+                  :title="currentRoot() ? currentRoot().path : ''">
+            <span class="t-name"><span class="t-icon">▣</span><span x-text="currentRoot() ? currentRoot().path : 'Wszystkie'"></span></span>
+            <span class="t-meta" x-text="progressLabel(treeAll)"></span>
+            <span class="t-bar" :title="progressTitle(treeAll)">
+              <span class="ok" :style="'width:' + pct(treeAll.ready, treeAll.count) + '%'"></span><span class="q" :style="'width:' + pct(treeAll.queued, treeAll.count) + '%'"></span>
+            </span>
           </button>
           <template x-for="n in treeRows()" :key="n.path">
-            <button class="tree-item" :class="{active: folder === n.path}" @click="setFolder(n.path)"
-                    :style="'padding-left:' + (10 + n.depth * 16) + 'px'" :title="n.path">
+            <button class="tree-item" :class="{active: folder === n.path, ancestor: isAncestor(n.path)}" @click="setFolder(n.path)"
+                    :style="'--depth:' + (n.depth + 1)" :title="n.path + ' – ' + progressTitle(n)">
               <span class="t-name">
-                <span class="t-toggle" x-show="n.children" @click.stop="toggleNode(n.path)" x-text="expanded[n.path] ? '▾' : '▸'"></span>
-                <span x-text="n.name"></span>
+                <span class="t-toggle" :class="{leaf: !n.children}" @click.stop="n.children && toggleNode(n.path)"
+                      x-text="n.children ? (expanded[n.path] ? '▾' : '▸') : '·'"></span>
+                <span class="t-label" x-text="n.name"></span>
               </span>
-              <span class="t-meta" x-text="n.count + ' · ' + fmtBytes(n.size)"></span>
-              <span class="t-bar" :title="n.ready + ' z ' + n.count + ' gotowych'"><span :style="'width:' + pct(n.ready, n.count) + '%'"></span></span>
+              <span class="t-meta" x-text="progressLabel(n)"></span>
+              <span class="t-bar">
+                <span class="ok" :style="'width:' + pct(n.ready, n.count) + '%'"></span><span class="q" :style="'width:' + pct(n.queued, n.count) + '%'"></span>
+              </span>
             </button>
           </template>
+          <div class="tree-legend small muted">
+            <span><i class="ok"></i>gotowe w archiwum</span>
+            <span><i class="q"></i>w kolejce / w trakcie</span>
+            <span>Szerokość panelu zmienisz, ciągnąc za prawy dolny róg.</span>
+          </div>
         </aside>
 
         <div class="lib-main">
         <!-- podsumowanie -->
         <div class="crumb" x-show="folder">
-          <span class="muted">Folder:</span> <strong x-text="folder"></strong>
-          <button class="btn small ghost-plain" @click="setFolder('')">× pokaż wszystko</button>
+          <button class="crumb-seg" @click="setFolder('')" x-text="currentRoot() ? currentRoot().path : 'Wszystkie'"></button>
+          <template x-for="seg in crumbs()" :key="seg.path">
+            <span class="crumb-part"><span class="muted">›</span>
+              <button class="crumb-seg" :class="{last: seg.path === folder}" @click="setFolder(seg.path)" x-text="seg.name"></button>
+            </span>
+          </template>
+          <span class="muted small crumb-progress" x-text="folderNode() ? progressTitle(folderNode()) : ''"></span>
         </div>
         <div class="stats">
           <div class="stat">
