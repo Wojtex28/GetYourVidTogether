@@ -19,7 +19,9 @@ Ma to być *jego* narzędzie, rozwijane krok po kroku – świadomie zamiast Han
 - Ewentualny EXE w przyszłości: `pywebview` + PyInstaller na tym samym kodzie – bez przepisywania.
 
 Moduły: `__main__.py` (start, otwarcie przeglądarki), `app.py` (API + statyczne), `scanner.py` (skan w tle, ThreadPool ffprobe),
-`analyzer.py` (heurystyka bpp → rekomendacja), `diagnostics.py` (próbne kodowanie każdym enkoderem), `ffmpeg.py` (subprocess, parsowanie), `db.py`.
+`analyzer.py` (heurystyka bpp → rekomendacja), `diagnostics.py` (próbne kodowanie każdym enkoderem), `ffmpeg.py` (subprocess, parsowanie), `db.py`,
+`encoding.py` (budowanie komendy ffmpeg: mapowanie ścieżek, jakość, enkodery, kolor, ścieżki w `_gyvt_staging`),
+`encode_queue.py` (worker kolejki: próbki mają pierwszeństwo, `*.gyvt-part.mkv` → rename po sukcesie, reset po restarcie).
 
 ## Konwencje
 - Procesy potomne zawsze przez `ffmpeg.run()` (ukrywa okno konsoli na Windows, UTF-8). ffmpeg/ffprobe wywołuj listą argumentów, nigdy przez shell.
@@ -31,10 +33,14 @@ Moduły: `__main__.py` (start, otwarcie przeglądarki), `app.py` (API + statyczn
 ## Status
 - **v0.1.0 – gotowe**: skan folderu (z pamięcią poprzednich wyników), raport z rekomendacjami (Kompresuj / Do rozważenia / Nie warto / Błąd),
   szacowany rozmiar po AV1, flagi HDR/VFR, ścieżki audio, filtry, sortowanie, szczegóły, eksport CSV, zaznaczanie plików, diagnostyka enkoderów.
-- Czeka na feedback od Wojciecha: wynik Diagnostyki na jego PC (polecany enkoder, fps) i skan prawdziwego folderu (CSV) – do dostrojenia progów w `[analysis]`.
+- v0.1 przetestowana przez Wojciecha na jego PC – instalacja i uruchomienie działają.
+- **v0.2.0 – gotowe**: kolejka kodowania (Start/Wstrzymaj/Przerwij, postęp, ETA), ustawienia enkodera/jakości/priorytetu
+  (tabela `settings`), zadania w tabeli `jobs`, próbki 20 s z porównaniem oryginał/po kompresji, kolumna Status w Archiwum.
+  Przetestowane w chmurze tylko na libsvtav1 (brak GPU) – NVENC/AMF/QSV czekają na test u Wojciecha.
+- Nadal przyda się: wynik Diagnostyki z jego PC i CSV z prawdziwego skanu – do dostrojenia progów `[analysis]` i jakości.
 
 ## Plan (uzgodnione założenia)
-- **v0.2 – kodowanie**: kolejka zaznaczonych plików → `_gyvt_staging/` (ta sama struktura folderów). Jeden worker, postęp z `-progress pipe:1`, fps/ETA, wznawianie po restarcie, anulowanie. Wybór enkodera (domyślnie polecany z diagnostyki) i jakości. Próbne kodowanie fragmentu (~20 s) dla realnego rozmiaru.
+- ~~**v0.2 – kodowanie**~~ (zrobione): kolejka zaznaczonych plików → `_gyvt_staging/` (ta sama struktura folderów). Jeden worker, postęp z `-progress pipe:1`, fps/ETA, wznawianie po restarcie, anulowanie. Wybór enkodera (domyślnie polecany z diagnostyki) i jakości. Próbne kodowanie fragmentu (~20 s) dla realnego rozmiaru.
 - **v0.3 – weryfikacja**: czas trwania zgodny (tolerancja ~1 s), ta sama liczba/rodzaj ścieżek, pełne zdekodowanie `ffmpeg -v error -i out -f null -` bez błędów, opcjonalnie VMAF na próbkach. Plik nie przechodzi → status błąd, nie trafia dalej.
 - **v0.4 – „Ready to go”**: kopiowanie do katalogu docelowego obok (`_gyvt_output/` lub wskazany), z zachowaniem struktury folderów i dat (mtime). **Pliki, których nie warto kompresować, kopiowane jako oryginał**, żeby archiwum było kompletne. **Oryginały zostają nietknięte** – usuwa je użytkownik sam.
 

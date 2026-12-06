@@ -6,7 +6,8 @@ i (w kolejnych wersjach) kompresuje do AV1, weryfikuje wynik i składa gotowe ar
 Działa w całości na Twoim komputerze: mały serwer w Pythonie + panel w przeglądarce
 (`http://127.0.0.1:8765`). Nic nie jest wysyłane do internetu.
 
-> **v0.1 tylko czyta pliki.** Skan, raport i diagnostyka niczego na dysku nie zmieniają.
+> **Oryginały nigdy nie są modyfikowane ani usuwane.** Skan i diagnostyka tylko czytają pliki,
+> a kodowanie zapisuje wyniki do osobnego folderu `_gyvt_staging` wewnątrz skanowanego folderu.
 
 ## Instalacja (raz)
 
@@ -49,6 +50,27 @@ Powrót do starszej wersji: `git log --oneline` pokaże listę zmian, `git check
 - `config.local.toml` – **Twoje** zmiany; skopiuj `config.local.example.toml` i wpisz tylko to, co chcesz zmienić,
 - `data/` – baza wyników (`gyvt.sqlite3`), log (`gyvt.log`) i ostatnia diagnostyka.
 
+## Kodowanie (v0.2)
+
+1. W **Archiwum** zaznacz pliki i kliknij **Do kolejki** (albo otwórz plik i kliknij **Dodaj do kolejki**).
+2. Nie jesteś pewien jakości? W szczegółach pliku kliknij **Zrób próbkę** – zakoduje 20 s ze środka
+   nagrania i pozwoli odtworzyć ten sam fragment oryginału i po kompresji.
+3. W zakładce **Kolejka** wybierz enkoder i jakość, potem **Start**.
+
+Wyniki: `<skanowany folder>\_gyvt_staging\…` z tą samą strukturą podfolderów, zawsze jako `.mkv`.
+Plik w trakcie kodowania ma końcówkę `.gyvt-part.mkv` – jeśli widzisz taki plik, nie jest skończony.
+Zamknięcie aplikacji w trakcie kodowania jest bezpieczne: niedokończony plik zostanie usunięty,
+a po ponownym uruchomieniu wróci do kolejki (kliknij Start).
+
+| Jakość | AV1 CRF/CQ (1080p / 1440p / 4K) | Do czego |
+|---|---|---|
+| Archiwalna | 26 / 28 / 30 | Gdy liczy się każdy detal |
+| Zbalansowana | 29 / 31 / 33 | Domyślna – bez widocznych różnic przy normalnym oglądaniu |
+| Oszczędna | 33 / 35 / 37 | Gdy liczy się miejsce |
+
+Enkodery AMD (AMF) i Intel (QSV) kodują w trybie docelowego bitrate (wyliczonego z tej samej tabeli
+co szacunki), bo ich skale jakości różnią się między sterownikami.
+
 ## Co robi v0.1
 
 - **Skan folderu** (także dysku sieciowego / NAS): znajduje nagrania (`.mkv`, `.mp4`, `.mov`, `.avi`, …),
@@ -68,8 +90,7 @@ To szacunek – dokładne liczby da próbne kodowanie fragmentu (planowane).
 
 ## Plan
 
-- **v0.2** – kolejka i kodowanie zaznaczonych plików do `_staging` (wybór enkodera/jakości, postęp, ETA, wznawianie),
-  próbne kodowanie fragmentu z realnym rozmiarem.
+- ~~**v0.2** – kolejka i kodowanie do `_gyvt_staging`, próbki~~ ✔
 - **v0.3** – weryfikacja: czas trwania, liczba ścieżek, pełne zdekodowanie bez błędów, opcjonalnie VMAF.
 - **v0.4** – „Ready to go”: złożenie kompletnego archiwum w katalogu obok (skompresowane + oryginały plików,
   których nie warto ruszać), z zachowaniem struktury folderów i dat. Oryginały zostają nietknięte.
@@ -83,6 +104,8 @@ gyvt/
   scanner.py      skan folderu w tle
   analyzer.py     heurystyka rekomendacji
   diagnostics.py  testy enkoderów
+  encoding.py     budowanie komendy ffmpeg (ścieżki, jakość, enkodery, kolor)
+  encode_queue.py kolejka kodowania i próbki (worker w tle)
   ffmpeg.py       uruchamianie ffmpeg/ffprobe, parsowanie wyników
   db.py           SQLite + migracje schematu
   static/         panel: index.html, app.js, style.css, Alpine.js (bez budowania)

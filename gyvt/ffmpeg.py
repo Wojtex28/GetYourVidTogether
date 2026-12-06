@@ -28,6 +28,30 @@ def run(args: list[str], timeout: float | None = None) -> subprocess.CompletedPr
     )
 
 
+_BELOW_NORMAL = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
+
+
+def popen(args: list[str], low_priority: bool = False) -> subprocess.Popen:
+    """Długo działający proces (kodowanie): stdout i stderr jako potoki tekstowe.
+    low_priority=True obniża priorytet, żeby komputer dało się normalnie używać."""
+    kwargs: dict[str, Any] = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = _NO_WINDOW | (_BELOW_NORMAL if low_priority else 0)
+    elif low_priority:
+        kwargs["preexec_fn"] = lambda: os.nice(10)
+    return subprocess.Popen(
+        args,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        **kwargs,
+    )
+
+
 @dataclass
 class Binaries:
     ffmpeg: str | None

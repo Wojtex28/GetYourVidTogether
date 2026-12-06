@@ -18,14 +18,18 @@ from . import __version__
 from .config import DATA_DIR, load_config
 from .db import Database
 from .diagnostics import Diagnostics
+from .encode_queue import EncodeQueue
+from .encoding import STAGING_DIR_NAME
 from .scanner import Scanner
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+SAMPLES_DIR = DATA_DIR / "samples"
 
 cfg = load_config()
 db = Database(DATA_DIR / "gyvt.sqlite3")
 scanner = Scanner(db, cfg)
 diagnostics = Diagnostics(cfg, DATA_DIR / "diagnostics.json")
+encode_queue = EncodeQueue(db, cfg, diagnostics, SAMPLES_DIR)
 
 app = FastAPI(title="GetYourVidTogether", version=__version__)
 
@@ -39,6 +43,18 @@ class ScanRequest(BaseModel):
 class SelectRequest(BaseModel):
     ids: list[int]
     selected: bool
+
+
+class QueueAddRequest(BaseModel):
+    file_ids: list[int]
+    kind: str = "encode"
+    force: bool = False
+
+
+class SettingsRequest(BaseModel):
+    encoder: str | None = None
+    quality: str | None = None
+    low_priority: bool | None = None
 
 
 # ------------------------------------------------------------------ general
@@ -73,10 +89,40 @@ def pick_folder(initial: str = ""):
     return {"path": res.stdout.strip() or None}
 
 
+def _inside(path: str, base: str) -> bool:
+    p, b = os.path.normcase(os.path.normpath(path)), os.path.normcase(os.path.normpath(base))
+    try:
+        return os.path.commonpath([p, b]) == b
+    except ValueError:  # różne dyski na Windows
+        return False
+
+
+def _allowed_path(path: str) -> bool:
+    """Otwierać pozwalamy tylko to, co aplikacja zna: próbki i zawartość zeskanowanych folderów
+    (razem z ich _gyvt_staging) – nie dowolne ścieżki podesłane z zewnątrz."""
+    if _inside(path, str(SAMPLES_DIR)):
+        return True
+    return any(_inside(path, r["path"]) for r in db.list_roots())
+
+
+@app.post("/api/open-file")
+def open_file(path: str):
+    """Otwiera plik w domyślnym odtwarzaczu (np. próbkę do porównania jakości)."""
+    if not _allowed_path(path) or not os.path.isfile(path):
+        raise HTTPException(404, "Plik nie istnieje")
+    if sys.platform == "win32":
+        os.startfile(path)  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+    return {"ok": True}
+
+
 @app.post("/api/open-folder")
 def open_folder(path: str):
     """Otwiera folder (lub zaznacza plik) w Eksploratorze."""
-    if not os.path.exists(path):
+    if not _allowed_path(path) or not os.path.exists(path):
         raise HTTPException(404, "Ścieżka nie istnieje")
     if sys.platform == "win32":
         if os.path.isfile(path):
@@ -93,7 +139,11 @@ def open_folder(path: str):
 # ------------------------------------------------------------------ roots & files
 @app.get("/api/roots")
 def roots():
-    return db.list_roots()
+    out = []
+    for r in db.list_roots():
+        staging = os.path.join(r["path"], STAGING_DIR_NAME)
+        out.append({**r, "staging": staging, "staging_exists": os.path.isdir(staging)})
+    return out
 
 
 @app.delete("/api/roots/{root_id}")
@@ -175,6 +225,76 @@ def scan_status():
 def scan_cancel():
     scanner.cancel()
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ queue
+@app.get("/api/queue")
+def queue_status():
+    return {**encode_queue.status(), "jobs": db.list_jobs()}
+
+
+@app.post("/api/queue/add")
+def queue_add(req: QueueAddRequest):
+    if req.kind not in ("encode", "sample"):
+        raise HTTPException(400, "Nieznany rodzaj zadania")
+    res = db.add_jobs(req.file_ids, req.kind, req.force)
+    encode_queue.notify_added()
+    return res
+
+
+@app.post("/api/queue/start")
+def queue_start():
+    encode_queue.start()
+    return encode_queue.status()
+
+
+@app.post("/api/queue/pause")
+def queue_pause():
+    encode_queue.pause()
+    return encode_queue.status()
+
+
+@app.post("/api/queue/stop-current")
+def queue_stop_current():
+    encode_queue.stop_current()
+    return encode_queue.status()
+
+
+@app.post("/api/queue/clear")
+def queue_clear():
+    return {"removed": db.clear_finished()}
+
+
+@app.delete("/api/queue/jobs/{job_id}")
+def queue_remove(job_id: int):
+    encode_queue.remove_job(job_id)
+    return {"ok": True}
+
+
+@app.post("/api/queue/jobs/{job_id}/retry")
+def queue_retry(job_id: int):
+    encode_queue.retry_job(job_id)
+    return {"ok": True}
+
+
+@app.get("/api/settings")
+def get_settings():
+    return encode_queue.settings()
+
+
+@app.put("/api/settings")
+def put_settings(req: SettingsRequest):
+    try:
+        return encode_queue.update_settings(req.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/samples/{file_id}")
+def sample_files(file_id: int):
+    enc = SAMPLES_DIR / f"sample_{file_id}.mkv"
+    orig = SAMPLES_DIR / f"sample_{file_id}_oryginal.mkv"
+    return {"encoded": str(enc) if enc.exists() else None, "original": str(orig) if orig.exists() else None}
 
 
 # ------------------------------------------------------------------ diagnostics

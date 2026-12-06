@@ -18,6 +18,9 @@
   </div>
   <nav class="tabs">
     <button :class="{active: tab === 'library'}" @click="tab = 'library'">Archiwum</button>
+    <button :class="{active: tab === 'queue'}" @click="tab = 'queue'; pollQueue()">Kolejka
+      <span class="badge" x-show="queueActiveCount() > 0" :class="{live: queue.current}" x-text="queueActiveCount()"></span>
+    </button>
     <button :class="{active: tab === 'diag'}" @click="openDiag()">Diagnostyka
       <span class="dot" :class="ffmpegOk ? 'ok' : 'bad'"></span>
     </button>
@@ -105,11 +108,11 @@
           <div class="stat">
             <div class="label">Zaznaczone</div>
             <div class="value" x-text="selected().length"></div>
-            <div class="sub" x-text="fmtBytes(sum(selected(), 'size')) + ' → ok. ' + fmtBytes(sum(selected(), 'est_size'))"></div>
+            <div class="sub" x-text="fmtBytes(sum(selected(), 'size')) + ' → ok. ' + fmtBytes(sumEst(selected()))"></div>
           </div>
           <div class="stat accent">
             <div class="label">Szacowana oszczędność</div>
-            <div class="value" x-text="fmtBytes(sum(selected(), 'size') - sum(selected(), 'est_size'))"></div>
+            <div class="value" x-text="fmtBytes(sum(selected(), 'size') - sumEst(selected()))"></div>
             <div class="sub" x-text="'archiwum: ' + fmtBytes(sum(files, 'size')) + ' → ok. ' + fmtBytes(archiveAfter())"></div>
           </div>
         </div>
@@ -129,6 +132,9 @@
           <button class="btn small" @click="selectVisible(true)">Zaznacz widoczne</button>
           <button class="btn small" @click="selectVisible(false)">Odznacz widoczne</button>
           <a class="btn small" :href="'/api/files.csv?root_id=' + rootId">Eksport CSV</a>
+          <button class="btn small primary" @click="enqueue(selected(), 'encode')" :disabled="!selected().length">
+            <span x-text="'Do kolejki (' + selected().length + ')'"></span>
+          </button>
         </div>
 
         <!-- tabela -->
@@ -173,13 +179,22 @@
                   <td class="c-br num" x-text="fmtRate(f.video_bitrate)"></td>
                   <td class="c-bpp num" x-text="f.bpp != null ? f.bpp.toFixed(3) : ''"></td>
                   <td class="c-audio num" x-text="f.audio_tracks ?? ''"></td>
-                  <td class="c-est num" x-text="f.est_size ? fmtBytes(f.est_size) : ''"></td>
+                  <td class="c-est num">
+                    <span x-text="estSize(f) ? fmtBytes(estSize(f)) : ''"></span>
+                    <span class="measured" x-show="f.status === 'done' || f.sample_est_size" :title="f.status === 'done' ? 'Rzeczywisty rozmiar po kodowaniu' : 'Z próbnego kodowania 20 s'"
+                          x-text="f.status === 'done' ? '●' : '✓'"></span>
+                  </td>
                   <td class="c-gain num">
-                    <template x-if="f.est_saving != null">
-                      <span class="gain" :style="'--g:' + Math.max(0, f.est_saving)" x-text="Math.round(f.est_saving * 100) + '%'"></span>
+                    <template x-if="estSaving(f) != null">
+                      <span class="gain" :style="'--g:' + Math.max(0, estSaving(f))" x-text="Math.round(estSaving(f) * 100) + '%'"></span>
                     </template>
                   </td>
                   <td class="c-rec"><span class="pill" :class="f.recommendation" x-text="recLabel(f.recommendation)"></span></td>
+                  <td class="c-status">
+                    <template x-if="f.status !== 'scanned'">
+                      <span class="pill" :class="'job-' + f.status" x-text="jobLabel(f)"></span>
+                    </template>
+                  </td>
                 </tr>
               </template>
             </tbody>
@@ -241,13 +256,73 @@
                   <a class="btn small" :href="'/api/files/' + openFile().id + '/probe'" target="_blank">Surowe dane ffprobe</a>
                 </template>
               </div>
+
+              <template x-if="openFile().probe_ok">
+                <div class="section">
+                  <h3>Kompresja</h3>
+
+                  <!-- próbka -->
+                  <div class="sample-box">
+                    <div class="row between">
+                      <strong>Próbka 20 s</strong>
+                      <button class="btn small" @click="enqueue([openFile()], 'sample')"
+                              :disabled="['queued','running'].includes(openFile().sample_status)"
+                              x-text="openFile().sample_status === 'running' ? 'Koduję próbkę…' : (openFile().sample_status === 'queued' ? 'W kolejce…' : (openFile().sample_est_size ? 'Powtórz próbkę' : 'Zrób próbkę'))"></button>
+                    </div>
+                    <p class="small muted" x-show="!openFile().sample_est_size">
+                      Koduje 20 sekund ze środka nagrania obecnymi ustawieniami. Daje realny rozmiar i pozwala porównać jakość z oryginałem.
+                    </p>
+                    <template x-if="openFile().sample_est_size">
+                      <div>
+                        <p>
+                          Szacunkowo <strong x-text="fmtBytes(openFile().sample_est_size)"></strong>
+                          (<span x-text="'−' + Math.round((1 - openFile().sample_est_size / openFile().size) * 100) + '%'"></span>)
+                          <span class="muted small" x-text="'· ' + openFile().sample_encoder + ', ' + qualityLabel(openFile().sample_quality) + (openFile().sample_fps ? ', ' + Math.round(openFile().sample_fps) + ' fps' : '')"></span>
+                        </p>
+                        <div class="row">
+                          <button class="btn small" @click="openSample(openFile().id, 'original')">▶ Oryginał (fragment)</button>
+                          <button class="btn small" @click="openSample(openFile().id, 'encoded')">▶ Po kompresji</button>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+
+                  <!-- kodowanie całego pliku -->
+                  <template x-if="openFile().status === 'done'">
+                    <div>
+                      <p>
+                        Zakodowany: <strong x-text="fmtBytes(openFile().job_out_size)"></strong>
+                        (<span x-text="'−' + Math.round((1 - openFile().job_out_size / openFile().size) * 100) + '%'"></span>)
+                      </p>
+                      <p class="small muted path" x-text="openFile().job_output"></p>
+                      <div class="row">
+                        <button class="btn small" @click="openFileExternally(openFile().job_output)">▶ Odtwórz</button>
+                        <button class="btn small" @click="openInExplorer(openFile().job_output)">Pokaż w Eksploratorze</button>
+                        <button class="btn small" @click="enqueue([openFile()], 'encode', true)">Koduj ponownie</button>
+                      </div>
+                    </div>
+                  </template>
+                  <template x-if="openFile().status === 'failed'">
+                    <div>
+                      <p class="bad-text small" x-text="openFile().job_error"></p>
+                      <button class="btn small" @click="enqueue([openFile()], 'encode', true)">Spróbuj ponownie</button>
+                    </div>
+                  </template>
+                  <template x-if="['queued','running'].includes(openFile().status)">
+                    <p class="muted" x-text="jobLabel(openFile())"></p>
+                  </template>
+                  <template x-if="['scanned','cancelled'].includes(openFile().status)">
+                    <button class="btn small primary" @click="enqueue([openFile()], 'encode')">Dodaj do kolejki</button>
+                  </template>
+                </div>
+              </template>
             </div>
           </aside>
         </template>
 
         <p class="footnote">
-          Szacunki są orientacyjne: liczone z bitrate i rozdzielczości dla AV1 w jakości archiwalnej.
-          Pliki zaznaczone trafią do kolejki kodowania w kolejnej wersji.
+          Szacunki są orientacyjne: liczone z bitrate i rozdzielczości dla AV1. ✓ = rozmiar z próbnego kodowania,
+          ● = rzeczywisty rozmiar po kodowaniu. Wyniki trafiają do folderu <code>_gyvt_staging</code> – oryginały nie są ruszane.
         </p>
       </div>
     </template>
@@ -258,6 +333,160 @@
     <template x-if="!scan.running && !rootId">
       <div class="card empty">Wskaż folder z nagraniami i kliknij <strong>Skanuj</strong>. Pliki na dysku nie są w żaden sposób zmieniane.</div>
     </template>
+  </section>
+
+  <!-- ===================================================== KOLEJKA -->
+  <section x-show="tab === 'queue'">
+    <template x-if="queue.message">
+      <div class="banner" :class="queue.message.kind" x-text="queue.message.text"></div>
+    </template>
+
+    <div class="queue-top">
+      <!-- sterowanie -->
+      <div class="card control">
+        <div class="row between">
+          <div>
+            <div class="state" :class="queue.running ? 'on' : 'off'"
+                 x-text="queue.running ? (queue.current && queue.current.kind === 'encode' ? 'Kodowanie trwa' : 'Kolejka uruchomiona') : (queueStats().queued ? 'Kolejka wstrzymana' : 'Kolejka pusta')"></div>
+            <div class="small muted" x-show="queueStats().queued">
+              <span x-text="queueStats().queued + ' w kolejce · ' + fmtDur(queue.stats.remaining_duration) + ' nagrań · ' + fmtBytes(queue.stats.remaining_size)"></span>
+              <template x-if="queue.stats.eta_total">
+                <span x-text="' · gotowe za ok. ' + fmtEta(queue.stats.eta_total)"></span>
+              </template>
+            </div>
+          </div>
+          <div class="row">
+            <button class="btn primary" x-show="!queue.running" @click="queueAction('start')" :disabled="!queueStats().queued">▶ Start</button>
+            <button class="btn" x-show="queue.running" @click="queueAction('pause')" title="Bieżący plik zostanie dokończony">⏸ Wstrzymaj po bieżącym</button>
+            <button class="btn" x-show="queue.current && queue.current.kind === 'encode'" @click="queueAction('stop-current')" title="Plik wróci do kolejki">⏹ Przerwij bieżący</button>
+          </div>
+        </div>
+
+        <div class="mini-stats">
+          <div><span class="label">Zakodowane</span><strong x-text="queueStats().done"></strong></div>
+          <div><span class="label">Przed → po</span>
+            <strong x-text="queue.stats.done_source_size ? fmtBytes(queue.stats.done_source_size) + ' → ' + fmtBytes(queue.stats.done_output_size) : '—'"></strong></div>
+          <div><span class="label">Odzyskane miejsce</span>
+            <strong class="ok-text" x-text="queue.stats.done_source_size ? fmtBytes(queue.stats.done_source_size - queue.stats.done_output_size) : '—'"></strong></div>
+          <div><span class="label">Błędy</span><strong :class="{'bad-text': queueStats().failed}" x-text="queueStats().failed"></strong></div>
+        </div>
+      </div>
+
+      <!-- ustawienia -->
+      <div class="card settings">
+        <h3>Ustawienia kodowania</h3>
+        <label class="field">
+          <span>Enkoder</span>
+          <select x-model="settingsForm.encoder" @change="saveSettings()">
+            <option value="auto" x-text="'Automatycznie' + (queue.settings && queue.settings.encoder === 'auto' && queue.effective_encoder ? ' (' + queue.effective_encoder + ')' : '')"></option>
+            <template x-for="e in encoderOptions()" :key="e.name">
+              <option :value="e.name" x-text="e.name + ' – ' + e.codec + ', ' + e.hw + (e.works === false ? ' (nie działa)' : '')"></option>
+            </template>
+          </select>
+        </label>
+        <label class="field">
+          <span>Jakość</span>
+          <select x-model="settingsForm.quality" @change="saveSettings()">
+            <template x-for="(q, key) in (queue.qualities || {})" :key="key">
+              <option :value="key" x-text="q.label + ' – ' + q.description"></option>
+            </template>
+          </select>
+        </label>
+        <label class="check small">
+          <input type="checkbox" x-model="settingsForm.low_priority" @change="saveSettings()">
+          Niski priorytet (komputer zostaje używalny podczas kodowania)
+        </label>
+        <p class="small bad-text" x-show="queue.encoder_warning" x-text="queue.encoder_warning"></p>
+        <p class="small muted">
+          Wyjście: <span x-text="queue.effective_encoder || '?'"></span>,
+          <span x-text="queue.effective_ten_bit ? '10-bit' : '8-bit'"></span>, MKV, wszystkie ścieżki audio i napisy bez zmian.
+          Zmiany dotyczą plików, które jeszcze nie zaczęły się kodować.
+        </p>
+      </div>
+    </div>
+
+    <!-- bieżące zadanie -->
+    <template x-if="queue.current">
+      <div class="card current">
+        <div class="row between">
+          <div>
+            <span class="tag" x-text="queue.current.kind === 'sample' ? 'PRÓBKA' : 'KODOWANIE'"></span>
+            <strong x-text="baseName(queue.current.rel_path)"></strong>
+            <span class="muted small" x-text="dirName(queue.current.rel_path)"></span>
+          </div>
+          <span class="big-pct" x-text="Math.floor((queue.current.progress || 0) * 100) + '%'"></span>
+        </div>
+        <div class="bar"><div :style="'width:' + ((queue.current.progress || 0) * 100) + '%'"></div></div>
+        <div class="row small muted current-meta">
+          <span x-text="queue.current.encoder + ' · ' + qualityLabel(queue.current.quality)"></span>
+          <span x-show="queue.current.fps" x-text="Math.round(queue.current.fps) + ' fps'"></span>
+          <span x-show="queue.current.speed" x-text="nf2(queue.current.speed) + '× czasu rzeczywistego'"></span>
+          <span x-show="queue.current.eta != null" x-text="'zostało ' + fmtEta(queue.current.eta)"></span>
+          <span x-show="queue.current.out_size" x-text="'zapisano ' + fmtBytes(queue.current.out_size)"></span>
+          <span x-show="queue.current.est_final" x-text="'szac. wynik ' + fmtBytes(queue.current.est_final) + ' (z ' + fmtBytes(queue.current.source_size) + ')'"></span>
+        </div>
+      </div>
+    </template>
+
+    <!-- lista zadań -->
+    <div class="card">
+      <div class="row between">
+        <h3>Zadania</h3>
+        <div class="row">
+          <button class="btn small" @click="tab = 'library'">+ Dodaj z Archiwum</button>
+          <button class="btn small" @click="clearFinished()" x-show="(queue.jobs || []).some(j => ['failed','cancelled'].includes(j.status) || (j.kind === 'sample' && j.status === 'done'))">Wyczyść błędy i próbki</button>
+        </div>
+      </div>
+      <template x-if="!(queue.jobs || []).length">
+        <div class="empty">Kolejka jest pusta. Zaznacz pliki w zakładce Archiwum i kliknij <strong>Do kolejki</strong>.</div>
+      </template>
+      <template x-if="(queue.jobs || []).length">
+        <div class="table-wrap jobs-wrap">
+          <table class="jobs">
+            <thead><tr>
+              <th>Plik</th><th>Rodzaj</th><th>Status</th><th>Ustawienia</th>
+              <th class="num">Oryginał</th><th class="num">Wynik</th><th class="num">Zysk</th><th class="num">Czas pracy</th><th></th>
+            </tr></thead>
+            <tbody>
+              <template x-for="j in queue.jobs" :key="j.id">
+                <tr :class="'jstat-' + j.status">
+                  <td class="c-name">
+                    <div class="fname" x-text="baseName(j.rel_path)"></div>
+                    <div class="fdir" x-text="dirName(j.rel_path)"></div>
+                  </td>
+                  <td x-text="j.kind === 'sample' ? 'Próbka' : 'Kodowanie'"></td>
+                  <td>
+                    <span class="pill" :class="'job-' + j.status" x-text="jobStatusLabel(j)"></span>
+                    <div class="small bad-text err" x-show="j.error" x-text="j.error"></div>
+                  </td>
+                  <td class="small muted" x-text="j.encoder ? j.encoder + ' · ' + qualityLabel(j.quality) : '—'"></td>
+                  <td class="num" x-text="fmtBytes(j.source_size)"></td>
+                  <td class="num" x-text="j.kind === 'encode' && j.out_size ? fmtBytes(j.out_size) : (j.kind === 'sample' && j.status === 'done' ? fmtBytes(j.sample_est_size) + '*' : '')"></td>
+                  <td class="num">
+                    <template x-if="jobSaving(j) != null">
+                      <span class="gain" :style="'--g:' + Math.max(0, jobSaving(j))" x-text="Math.round(jobSaving(j) * 100) + '%'"></span>
+                    </template>
+                  </td>
+                  <td class="num" x-text="j.started_at && j.finished_at ? fmtEta(j.finished_at - j.started_at) : ''"></td>
+                  <td class="actions">
+                    <template x-if="j.status === 'done' && j.kind === 'encode'">
+                      <button class="btn small" @click="openInExplorer(j.output_path)">Pokaż</button>
+                    </template>
+                    <template x-if="['failed','cancelled'].includes(j.status)">
+                      <button class="btn small" @click="jobAction(j, 'retry')">Ponów</button>
+                    </template>
+                    <template x-if="j.status !== 'done' || j.kind === 'sample'">
+                      <button class="btn small ghost" @click="jobAction(j, 'remove')" :title="j.status === 'running' ? 'Przerwij i usuń z kolejki' : 'Usuń z listy'">✕</button>
+                    </template>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+          <p class="small muted pad">* przy próbce: szacowany rozmiar całego pliku.</p>
+        </div>
+      </template>
+    </div>
   </section>
 
   <!-- ===================================================== DIAGNOSTYKA -->
