@@ -51,7 +51,7 @@ function gyvt() {
     toast: null,
     queue: { running: false, current: null, stats: { counts: {} }, jobs: [], qualities: {}, settings: null },
     settingsForm: { encoder: "auto", quality: "balanced", low_priority: true, container: "mp4", verify_mode: "full",
-                    parallel: "auto", after_queue: "none" },
+                    parallel: "auto", after_queue: "none", name_suffix: "" },
     _since: null,
     folder: "",
     treeNodes: [],
@@ -439,6 +439,10 @@ function gyvt() {
     },
     queueActiveCount() {
       return (this.queue.queued_total || 0) + (this.queue.currents || []).length;
+    },
+    suffixExample() {
+      const ext = this.settingsForm.container === "mkv" ? "mkv" : "mp4";
+      return `klip.DVR.mp4 → klip.DVR${this.settingsForm.name_suffix || ""}.${ext}`;
     },
     async cancelPower() {
       try { await api("POST", "/api/power/cancel"); await this.pollQueue(); this.notify("Anulowano."); }

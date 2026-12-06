@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -93,6 +93,7 @@ class SettingsRequest(BaseModel):
     verify_mode: str | None = None
     parallel: str | int | None = None
     after_queue: str | None = None
+    name_suffix: str | None = None
 
 
 class CompleteRequest(BaseModel):
@@ -451,7 +452,8 @@ def file_plan(file_id: int):
         raise HTTPException(404, "Nie ma takiego pliku")
     f = rows[0]
     root = _root_or_404(f["root_id"])
-    return archive.file_target(f, root, db.get_probe(file_id), encode_queue.settings()["container"])
+    s = encode_queue.settings()
+    return archive.file_target(f, root, db.get_probe(file_id), s["container"], s.get("name_suffix") or "")
 
 
 # ------------------------------------------------------------------ diagnostics
@@ -469,7 +471,21 @@ def diag_run():
 # ------------------------------------------------------------------ static UI
 @app.get("/")
 def index():
-    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
+    # Dopisujemy wersję do adresów CSS/JS – po aktualizacji przeglądarka musi pobrać nowe pliki,
+    # zamiast składać nową stronę ze starych, zapamiętanych stylów i skryptów.
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for asset in ("/static/style.css", "/static/app.js"):
+        html = html.replace(f'"{asset}"', f'"{asset}?v={__version__}"')
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+@app.middleware("http")
+async def no_stale_static(request, call_next):
+    """Pliki panelu zawsze sprawdzane z serwerem (bez zmian → szybka odpowiedź 304)."""
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

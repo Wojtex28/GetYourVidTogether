@@ -1,5 +1,19 @@
 # Zmiany
 
+## v0.5.2 – 2026-12-06
+
+- **Dopisek do nazwy pliku po kompresji** (Kolejka → Ustawienia): np. `_av1` → `klip.DVR_av1.mp4`, gotowe propozycje
+  `_av1`, `-c`, `-k` albo własny (do 20 znaków). Ułatwia odróżnienie wyników od oryginałów w Everything i Eksploratorze.
+  Kopie bez zmian („Nie warto”) zachowują oryginalną nazwę.
+- Poprawka układu Kolejki: długie nazwy folderów nie rozpychają już ekranu; bieżące zadania są w lewej kolumnie
+  pod stanem kolejki, obok ustawień.
+
+## v0.5.1 – 2026-12-06
+
+- Poprawka: po aktualizacji przeglądarka mogła pokazać nową stronę ze starymi stylami i skryptem
+  (puste kafelki, nieostylowane drzewo folderów). Pliki panelu mają teraz wersję w adresie i są zawsze
+  sprawdzane z serwerem.
+
 ## v0.5.0 – 2026-12-06
 
 Szybciej i wygodniej przy długich kolejkach.

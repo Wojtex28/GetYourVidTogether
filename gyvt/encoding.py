@@ -9,6 +9,7 @@ Zasady (patrz CLAUDE.md):
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -228,11 +229,24 @@ def resolve_output_dir(root: str, stored: str | None) -> str:
     return stored or default_output_dir(root)
 
 
-def output_path(output_dir: str, root: str, rel_path: str, ext: str) -> Path:
-    """Ścieżka wyniku w folderze docelowym z zachowaniem struktury podfolderów."""
+NAME_SUFFIX_RE = re.compile(r"^[A-Za-z0-9 _\-\[\]()]{0,20}$")
+NAME_SUFFIX_PRESETS = ["", "_av1", "-c", "-k"]
+
+
+def clean_suffix(suffix: str | None) -> str:
+    """Dopisek do nazwy pliku po kompresji (np. "_av1"). Tylko bezpieczne znaki, max 20."""
+    suffix = (suffix or "").rstrip(" ")
+    if not NAME_SUFFIX_RE.match(suffix):
+        raise ValueError("Dopisek może mieć do 20 znaków: litery, cyfry, spacja i _ - [ ] ( )")
+    return suffix
+
+
+def output_path(output_dir: str, root: str, rel_path: str, ext: str, suffix: str = "") -> Path:
+    """Ścieżka wyniku w folderze docelowym z zachowaniem struktury podfolderów.
+    suffix = dopisek przed rozszerzeniem, np. klip.DVR_av1.mp4 (łatwo odróżnić od oryginału)."""
     rel = Path(rel_path)
     src = Path(root) / rel
-    name = f"{rel.stem}.{ext}"
+    name = f"{rel.stem}{suffix}.{ext}"
     # Jeśli obok oryginału leży inny plik o tej samej nazwie (np. klip.mp4 i klip.mkv),
     # dopisz oryginalne rozszerzenie, żeby wyniki się nie nadpisały.
     try:
@@ -243,7 +257,7 @@ def output_path(output_dir: str, root: str, rel_path: str, ext: str) -> Path:
     except OSError:
         twins = []
     if twins:
-        name = f"{rel.stem}_{rel.suffix.lstrip('.').lower()}.{ext}"
+        name = f"{rel.stem}_{rel.suffix.lstrip('.').lower()}{suffix}.{ext}"
     return Path(output_dir) / rel.parent / name
 
 
