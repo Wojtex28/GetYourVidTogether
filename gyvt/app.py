@@ -93,6 +93,7 @@ class SettingsRequest(BaseModel):
     verify_mode: str | None = None
     parallel: str | int | None = None
     after_queue: str | None = None
+    name_suffix: str | None = None
 
 
 class CompleteRequest(BaseModel):
@@ -451,7 +452,8 @@ def file_plan(file_id: int):
         raise HTTPException(404, "Nie ma takiego pliku")
     f = rows[0]
     root = _root_or_404(f["root_id"])
-    return archive.file_target(f, root, db.get_probe(file_id), encode_queue.settings()["container"])
+    s = encode_queue.settings()
+    return archive.file_target(f, root, db.get_probe(file_id), s["container"], s.get("name_suffix") or "")
 
 
 # ------------------------------------------------------------------ diagnostics

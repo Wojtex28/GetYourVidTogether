@@ -347,3 +347,18 @@ tr.grp-pending .icon { color: var(--muted); }
 @media (max-width: 1100px) { .currents.multi { grid-template-columns: 1fr; } }
 .cur-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .banner.power { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+
+/* ------------------------------------------------------------ v0.5.2: długie nazwy nie rozpychają ekranu */
+.queue-top { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.currents.multi { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.current { min-width: 0; }
+.current > .row.between { flex-wrap: nowrap; align-items: center; }
+.cur-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.big-pct { flex-shrink: 0; margin-left: 12px; }
+.current-meta .path { overflow-wrap: anywhere; }
+.suffix-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.suffix-row input { width: 140px; }
+.suffix-row .btn.active { border-color: var(--accent-2); color: var(--accent); }
+.queue-left { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.queue-left .currents { display: flex; flex-direction: column; gap: 16px; }
+.queue-left .currents .card { margin: 0; }

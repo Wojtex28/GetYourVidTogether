@@ -72,6 +72,9 @@ błędu z powodem. Zamknięcie aplikacji w trakcie jest bezpieczne – plik wró
 **Format pliku:** domyślnie MP4. Gdy plik ma ścieżki, których MP4 nie pomieści (audio PCM, napisy-obrazki,
 załączniki), zostanie zapisany jako MKV – powód widać w szczegółach zadania.
 
+**Dopisek do nazwy:** w ustawieniach kolejki możesz dodać np. `_av1` – wynik nazywa się wtedy `klip.DVR_av1.mp4`,
+więc w Everything łatwo go odróżnić od oryginału.
+
 **Weryfikacja:** pełna dekoduje cały plik (zalecana), szybka – trzy 10-sekundowe fragmenty.
 W obu przypadkach sprawdzana jest też długość i komplet ścieżek audio/napisów.
 

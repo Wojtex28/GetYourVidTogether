@@ -33,8 +33,8 @@ from typing import Any
 from . import analyzer, verify
 from .db import Database
 from .diagnostics import Diagnostics, _explain_error
-from .encoding import (CONTAINERS, QUALITY_PRESETS, STAGING_DIR_NAME, SUPPORTED_ENCODERS, build_command,
-                       choose_container, is_inside, output_path, part_path, remove_quietly, resolve_output_dir,
+from .encoding import (CONTAINERS, NAME_SUFFIX_PRESETS, QUALITY_PRESETS, STAGING_DIR_NAME, SUPPORTED_ENCODERS,
+                       build_command, choose_container, clean_suffix, is_inside, output_path, part_path, remove_quietly, resolve_output_dir,
                        same_file)
 from .ffmpeg import ProbeError, find_binaries, popen, probe, run
 
@@ -45,7 +45,8 @@ FREE_SPACE_MARGIN = 512 * 1024 * 1024  # zapas na dysku docelowym ponad szacowan
 
 MAX_PARALLEL = 3
 DEFAULT_SETTINGS = {"encoder": "auto", "quality": "balanced", "low_priority": True,
-                    "container": "mp4", "verify_mode": "full", "parallel": "auto", "after_queue": "none"}
+                    "container": "mp4", "verify_mode": "full", "parallel": "auto", "after_queue": "none",
+                    "name_suffix": ""}
 
 AFTER_QUEUE = {
     "none": "Nic nie rób",
@@ -185,6 +186,8 @@ class EncodeQueue:
             if str(values["parallel"]) not in ("auto", *[str(i) for i in range(1, MAX_PARALLEL + 1)]):
                 raise ValueError("Nieprawidłowa liczba równoległych kodowań")
             clean["parallel"] = values["parallel"] if values["parallel"] == "auto" else int(values["parallel"])
+        if "name_suffix" in values:
+            clean["name_suffix"] = clean_suffix(values["name_suffix"])
         if "after_queue" in values:
             if values["after_queue"] not in AFTER_QUEUE:
                 raise ValueError("Nieznana akcja po zakończeniu kolejki")
@@ -300,6 +303,7 @@ class EncodeQueue:
             "parallel": parallel,
             "power": power,
             "after_queue_options": AFTER_QUEUE,
+            "name_suffix_presets": NAME_SUFFIX_PRESETS,
             "message": message,
             "stats": {**stats, "eta_total": eta_total},
             "settings": self.settings(),
@@ -594,7 +598,7 @@ class EncodeQueue:
             media_duration = length
         else:
             out_dir = resolve_output_dir(f["root"], f.get("output_dir"))
-            final = output_path(out_dir, f["root"], f["rel_path"], container)
+            final = output_path(out_dir, f["root"], f["rel_path"], container, settings.get("name_suffix") or "")
             media_duration = duration
         part = part_path(final)
 
@@ -711,7 +715,8 @@ class EncodeQueue:
             # Przenosić wolno wyłącznie nasze własne wyniki z _gyvt_staging – nigdy oryginały.
             if not is_inside(src, Path(f["root"]) / STAGING_DIR_NAME):
                 return self._fail(job, "Przenosić można tylko pliki z folderu _gyvt_staging")
-            dest = output_path(out_dir, f["root"], f["rel_path"], src.suffix.lstrip(".") or "mp4")
+            dest = output_path(out_dir, f["root"], f["rel_path"], src.suffix.lstrip(".") or "mp4",
+                               self.settings().get("name_suffix") or "")
 
         if not src.exists():
             return self._fail(job, f"Plik źródłowy nie istnieje: {src}")

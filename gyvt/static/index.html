@@ -427,6 +427,7 @@
     </template>
 
     <div class="queue-top">
+      <div class="queue-left">
       <!-- sterowanie -->
       <div class="card control">
         <div class="row between">
@@ -462,6 +463,34 @@
           </div>
         </template>
       </div>
+
+    <!-- bieżące zadania (przy równoległym kodowaniu kilka naraz) -->
+    <div class="currents">
+      <template x-for="c in (queue.currents || [])" :key="c.job_id">
+        <div class="card current">
+          <div class="row between">
+            <div class="cur-title">
+              <span class="tag" :class="{verify: c.phase === 'verify'}" x-text="currentTag(c)"></span>
+              <strong x-text="baseName(c.rel_path)"></strong>
+              <span class="muted small" x-text="dirName(c.rel_path)"></span>
+            </div>
+            <span class="big-pct" x-text="Math.floor((c.progress || 0) * 100) + '%'"></span>
+          </div>
+          <div class="bar"><div :style="'width:' + ((c.progress || 0) * 100) + '%'"></div></div>
+          <div class="row small muted current-meta">
+            <span x-show="c.encoder" x-text="c.encoder + ' · ' + qualityLabel(c.quality)"></span>
+            <span x-show="c.rate" x-text="fmtBytes(c.rate) + '/s'"></span>
+            <span x-show="c.fps" x-text="Math.round(c.fps) + ' fps'"></span>
+            <span x-show="c.speed" x-text="nf2(c.speed) + '× czasu rzeczywistego'"></span>
+            <span x-show="c.eta != null" x-text="'zostało ' + fmtEta(c.eta)"></span>
+            <span x-show="c.out_size" x-text="'zapisano ' + fmtBytes(c.out_size)"></span>
+            <span x-show="['copy','move'].includes(c.kind)" class="path" x-text="'→ ' + c.output_path"></span>
+            <span x-show="c.est_final" x-text="'szac. wynik ' + fmtBytes(c.est_final) + ' (z ' + fmtBytes(c.source_size) + ')'"></span>
+          </div>
+        </div>
+      </template>
+    </div>
+      </div><!-- /queue-left -->
 
       <!-- ustawienia -->
       <div class="card settings">
@@ -502,6 +531,18 @@
           </label>
         </div>
         <p class="small muted hint" x-text="settingHint()"></p>
+        <label class="field">
+          <span>Dopisek do nazwy pliku po kompresji</span>
+          <div class="suffix-row">
+            <input type="text" maxlength="20" x-model="settingsForm.name_suffix" placeholder="bez dopisku"
+                   @change="saveSettings()" @keydown.enter.prevent="saveSettings()">
+            <template x-for="p in (queue.name_suffix_presets || [])" :key="p">
+              <button type="button" class="btn small" :class="{active: (settingsForm.name_suffix || '') === p}"
+                      @click="settingsForm.name_suffix = p; saveSettings()" x-text="p || 'brak'"></button>
+            </template>
+          </div>
+        </label>
+        <p class="small muted hint" x-text="'Przykład: ' + suffixExample()"></p>
         <div class="field-row">
           <label class="field">
             <span>Równoległe kodowania</span>
@@ -540,33 +581,6 @@
           Zmiany dotyczą plików, które jeszcze nie zaczęły się kodować.
         </p>
       </div>
-    </div>
-
-    <!-- bieżące zadania (przy równoległym kodowaniu kilka naraz) -->
-    <div class="currents" :class="{multi: (queue.currents || []).length > 1}">
-      <template x-for="c in (queue.currents || [])" :key="c.job_id">
-        <div class="card current">
-          <div class="row between">
-            <div class="cur-title">
-              <span class="tag" :class="{verify: c.phase === 'verify'}" x-text="currentTag(c)"></span>
-              <strong x-text="baseName(c.rel_path)"></strong>
-              <span class="muted small" x-text="dirName(c.rel_path)"></span>
-            </div>
-            <span class="big-pct" x-text="Math.floor((c.progress || 0) * 100) + '%'"></span>
-          </div>
-          <div class="bar"><div :style="'width:' + ((c.progress || 0) * 100) + '%'"></div></div>
-          <div class="row small muted current-meta">
-            <span x-show="c.encoder" x-text="c.encoder + ' · ' + qualityLabel(c.quality)"></span>
-            <span x-show="c.rate" x-text="fmtBytes(c.rate) + '/s'"></span>
-            <span x-show="c.fps" x-text="Math.round(c.fps) + ' fps'"></span>
-            <span x-show="c.speed" x-text="nf2(c.speed) + '× czasu rzeczywistego'"></span>
-            <span x-show="c.eta != null" x-text="'zostało ' + fmtEta(c.eta)"></span>
-            <span x-show="c.out_size" x-text="'zapisano ' + fmtBytes(c.out_size)"></span>
-            <span x-show="['copy','move'].includes(c.kind)" class="path" x-text="'→ ' + c.output_path"></span>
-            <span x-show="c.est_final" x-text="'szac. wynik ' + fmtBytes(c.est_final) + ' (z ' + fmtBytes(c.source_size) + ')'"></span>
-          </div>
-        </div>
-      </template>
     </div>
 
     <!-- lista zadań -->

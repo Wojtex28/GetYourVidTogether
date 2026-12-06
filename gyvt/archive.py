@@ -97,7 +97,8 @@ def plan(root: dict, files: list[dict]) -> dict[str, Any]:
     }
 
 
-def file_target(f: dict, root: dict, probe: dict | None, container_setting: str) -> dict[str, Any]:
+def file_target(f: dict, root: dict, probe: dict | None, container_setting: str,
+                suffix: str = "") -> dict[str, Any]:
     """Skąd → dokąd dla jednego pliku (do szczegółów w interfejsie)."""
     out_dir = resolve_output_dir(root["path"], root.get("output_dir"))
     st = classify(f, out_dir)
@@ -105,7 +106,7 @@ def file_target(f: dict, root: dict, probe: dict | None, container_setting: str)
         target, action = f["job_output"], "Skompresowany plik"
     elif st == "to_move" and f.get("job_output"):
         ext = Path(f["job_output"]).suffix.lstrip(".") or "mp4"
-        target = str(output_path(out_dir, root["path"], f["rel_path"], ext))
+        target = str(output_path(out_dir, root["path"], f["rel_path"], ext, suffix))
         action = "Zostanie przeniesiony z _gyvt_staging"
     elif st in ("copied", "to_copy") or (st == "in_progress" and f.get("archive_kind") == "copy"):
         target = f.get("archive_output") or str(Path(out_dir) / f["rel_path"])
@@ -114,7 +115,7 @@ def file_target(f: dict, root: dict, probe: dict | None, container_setting: str)
         ext = choose_container(probe, f["path"], container_setting)[0] if probe else container_setting
         if ext not in ("mp4", "mkv"):
             ext = "mp4"
-        target = str(output_path(out_dir, root["path"], f["rel_path"], ext))
+        target = str(output_path(out_dir, root["path"], f["rel_path"], ext, suffix))
         action = "Po kompresji trafi tu"
     return {"state": st, "state_label": STATES[st]["label"], "source": f["path"], "target": target,
             "action": action, "output_dir": out_dir}
