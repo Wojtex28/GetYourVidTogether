@@ -1,0 +1,13 @@
+# Lokalne ustawienia i dane – nigdy nie trafiają do repo
+config.local.toml
+data/
+
+# Python / uv
+.venv/
+__pycache__/
+*.pyc
+
+# System
+.DS_Store
+Thumbs.db
+desktop.ini

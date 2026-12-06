@@ -1,0 +1,12 @@
+# Skopiuj ten plik jako config.local.toml i wpisz tylko to, co chcesz zmienić.
+# config.local.toml nie jest w repo, więc aktualizacje go nie ruszą.
+
+# [ffmpeg]
+# ffmpeg_path = "C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe"
+# ffprobe_path = "C:\\Tools\\ffmpeg\\bin\\ffprobe.exe"
+
+# [scan]
+# workers = 2
+
+# [analysis]
+# compress_min_saving = 0.35

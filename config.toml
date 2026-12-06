@@ -1,0 +1,30 @@
+# Domyślne ustawienia GetYourVidTogether.
+# NIE edytuj tego pliku – aktualizacja go nadpisze.
+# Swoje zmiany wpisuj do config.local.toml (wzór: config.local.example.toml).
+# Wystarczy wpisać tylko te klucze, które chcesz zmienić.
+
+[app]
+host = "127.0.0.1"
+port = 8765
+open_browser = true
+
+[ffmpeg]
+# Puste = szukaj ffmpeg/ffprobe w PATH (np. po "winget install Gyan.FFmpeg").
+ffmpeg_path = ""
+ffprobe_path = ""
+
+[scan]
+extensions = [".mkv", ".mp4", ".mov", ".avi", ".flv", ".ts", ".m2ts", ".webm", ".wmv"]
+# Ile plików odczytywać równolegle (na dysku sieciowym/NAS lepiej 2–4).
+workers = 4
+# Foldery pomijane przy skanowaniu (porównanie bez wielkości liter).
+skip_dirs = ["$RECYCLE.BIN", "System Volume Information", "_gyvt_staging", "_gyvt_output"]
+
+[analysis]
+# Docelowa "gęstość" bitów (bity na piksel na klatkę) po kompresji do AV1,
+# zależnie od wysokości obrazu. Im niżej, tym mniejsze pliki i niższa jakość.
+# Wartości są celowo ostrożne – to szacunek do raportu, nie ustawienie enkodera.
+target_bpp = { "720" = 0.075, "1080" = 0.060, "1440" = 0.050, "2160" = 0.040, "max" = 0.035 }
+# Szacowana oszczędność, od której plik dostaje rekomendację:
+compress_min_saving = 0.40   # "Kompresuj"
+maybe_min_saving = 0.20      # "Do rozważenia"  (poniżej: "Nie warto")

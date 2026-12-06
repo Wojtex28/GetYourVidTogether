@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GetYourVidTogether</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/app.js"></script>
+  <script defer src="/static/vendor/alpine.min.js"></script>
+</head>
+<body x-data="gyvt()" x-init="init()" x-cloak>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">▶</span>
+    <span class="name">GetYourVidTogether</span>
+    <span class="ver" x-text="'v' + (meta.version || '')"></span>
+  </div>
+  <nav class="tabs">
+    <button :class="{active: tab === 'library'}" @click="tab = 'library'">Archiwum</button>
+    <button :class="{active: tab === 'diag'}" @click="openDiag()">Diagnostyka
+      <span class="dot" :class="ffmpegOk ? 'ok' : 'bad'"></span>
+    </button>
+  </nav>
+</header>
+
+<main>
+  <!-- ostrzeżenie o braku ffmpeg -->
+  <template x-if="meta.checks && !ffmpegOk">
+    <div class="banner bad">
+      <strong>Nie znaleziono ffmpeg/ffprobe.</strong>
+      Zainstaluj go poleceniem <code>winget install Gyan.FFmpeg</code>, zamknij okno aplikacji i uruchom
+      <code>start.bat</code> ponownie. Możesz też wskazać ścieżki w <code>config.local.toml</code>.
+    </div>
+  </template>
+
+  <template x-if="toast">
+    <div class="toast" :class="toast.kind" x-text="toast.text" @click="toast = null"></div>
+  </template>
+
+  <!-- ===================================================== ARCHIWUM -->
+  <section x-show="tab === 'library'">
+    <div class="card">
+      <h2>Folder z nagraniami</h2>
+      <div class="row">
+        <input class="path" type="text" x-model="pathInput" placeholder="np. D:\Nagrania albo \\NAS\wideo\gry"
+               @keydown.enter="startScan()" :disabled="scan.running">
+        <button class="btn" @click="pickFolder()" :disabled="scan.running || picking">
+          <span x-text="picking ? 'Otwieram…' : 'Wybierz…'"></span>
+        </button>
+        <button class="btn primary" @click="startScan()" :disabled="scan.running || !pathInput.trim()">Skanuj</button>
+      </div>
+      <label class="check small">
+        <input type="checkbox" x-model="forceRescan" :disabled="scan.running">
+        Odczytaj wszystkie pliki od nowa (domyślnie tylko nowe i zmienione)
+      </label>
+
+      <template x-if="roots.length">
+        <div class="roots">
+          <span class="muted small">Zeskanowane foldery:</span>
+          <template x-for="r in roots" :key="r.id">
+            <span class="chip" :class="{active: r.id === rootId}">
+              <button class="chip-main" @click="selectRoot(r)" :title="r.path">
+                <span x-text="shortPath(r.path)"></span>
+                <span class="muted" x-text="'· ' + r.files + ' plików · ' + fmtBytes(r.size)"></span>
+              </button>
+              <button class="chip-x" title="Usuń z listy (pliki na dysku zostają)" @click="forgetRoot(r)">×</button>
+            </span>
+          </template>
+        </div>
+      </template>
+    </div>
+
+    <!-- postęp skanu -->
+    <template x-if="scan.running">
+      <div class="card progress-card">
+        <div class="row between">
+          <strong x-text="scan.phase === 'listing' ? 'Szukam plików…' : 'Odczytuję nagrania…'"></strong>
+          <button class="btn small" @click="cancelScan()">Przerwij</button>
+        </div>
+        <div class="bar"><div :style="'width:' + scanPct() + '%'"></div></div>
+        <div class="small muted">
+          <span x-text="scan.done + ' / ' + scan.total"></span>
+          <template x-if="scan.reused"><span x-text="' · bez zmian: ' + scan.reused"></span></template>
+          <template x-if="scan.errors"><span class="bad-text" x-text="' · błędy: ' + scan.errors"></span></template>
+          <template x-if="scan.current"><span x-text="' · ' + scan.current"></span></template>
+        </div>
+      </div>
+    </template>
+
+    <template x-if="rootId && files.length">
+      <div>
+        <!-- podsumowanie -->
+        <div class="stats">
+          <div class="stat">
+            <div class="label">Nagrania</div>
+            <div class="value" x-text="files.length"></div>
+            <div class="sub" x-text="fmtBytes(sum(files, 'size')) + ' łącznie'"></div>
+          </div>
+          <div class="stat">
+            <div class="label">Rekomendowane do kompresji</div>
+            <div class="value" x-text="byRec('compress').length"></div>
+            <div class="sub" x-text="fmtBytes(sum(byRec('compress'), 'size'))"></div>
+          </div>
+          <div class="stat">
+            <div class="label">Zaznaczone</div>
+            <div class="value" x-text="selected().length"></div>
+            <div class="sub" x-text="fmtBytes(sum(selected(), 'size')) + ' → ok. ' + fmtBytes(sum(selected(), 'est_size'))"></div>
+          </div>
+          <div class="stat accent">
+            <div class="label">Szacowana oszczędność</div>
+            <div class="value" x-text="fmtBytes(sum(selected(), 'size') - sum(selected(), 'est_size'))"></div>
+            <div class="sub" x-text="'archiwum: ' + fmtBytes(sum(files, 'size')) + ' → ok. ' + fmtBytes(archiveAfter())"></div>
+          </div>
+        </div>
+
+        <!-- filtry -->
+        <div class="toolbar">
+          <div class="seg">
+            <template x-for="f in filters" :key="f.key">
+              <button :class="[{active: filter === f.key}, f.key]" @click="filter = f.key; limit = 300">
+                <span x-text="f.label"></span>
+                <span class="count" x-text="f.key === 'all' ? files.length : byRec(f.key).length"></span>
+              </button>
+            </template>
+          </div>
+          <input class="search" type="search" x-model.debounce.200ms="search" placeholder="Szukaj w nazwach…">
+          <div class="spacer"></div>
+          <button class="btn small" @click="selectVisible(true)">Zaznacz widoczne</button>
+          <button class="btn small" @click="selectVisible(false)">Odznacz widoczne</button>
+          <a class="btn small" :href="'/api/files.csv?root_id=' + rootId">Eksport CSV</a>
+        </div>
+
+        <!-- tabela -->
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="c-check">
+                  <input type="checkbox" :checked="allVisibleSelected()" @change="selectVisible($event.target.checked)">
+                </th>
+                <template x-for="c in columns" :key="c.key">
+                  <th :class="['c-' + c.key, {sortable: c.sort, sorted: sortKey === c.sort}]" @click="c.sort && sortBy(c.sort)">
+                    <span x-text="c.label"></span>
+                    <span class="arrow" x-show="sortKey === c.sort" x-text="sortDir > 0 ? '▲' : '▼'"></span>
+                  </th>
+                </template>
+              </tr>
+            </thead>
+            <tbody>
+              <template x-for="f in visible().slice(0, limit)" :key="f.id">
+                <tr :class="['rec-' + f.recommendation, {open: openId === f.id, sel: f.selected}]" @click="toggleOpen(f)">
+                  <td class="c-check" @click.stop>
+                    <input type="checkbox" :checked="f.selected" @change="setSelected([f], $event.target.checked)"
+                           :disabled="f.recommendation === 'error'">
+                  </td>
+                  <td class="c-name">
+                    <div class="fname" x-text="baseName(f.rel_path)"></div>
+                    <div class="fdir" x-text="dirName(f.rel_path)"></div>
+                  </td>
+                  <td class="c-size num" x-text="fmtBytes(f.size)"></td>
+                  <td class="c-video">
+                    <template x-if="f.vcodec">
+                      <span>
+                        <span class="codec" x-text="f.vcodec"></span>
+                        <span x-text="resLabel(f)"></span>
+                        <template x-if="f.hdr"><span class="tag hdr">HDR</span></template>
+                        <template x-if="f.vfr"><span class="tag">VFR</span></template>
+                      </span>
+                    </template>
+                  </td>
+                  <td class="c-dur num" x-text="fmtDur(f.duration)"></td>
+                  <td class="c-br num" x-text="fmtRate(f.video_bitrate)"></td>
+                  <td class="c-bpp num" x-text="f.bpp != null ? f.bpp.toFixed(3) : ''"></td>
+                  <td class="c-audio num" x-text="f.audio_tracks ?? ''"></td>
+                  <td class="c-est num" x-text="f.est_size ? fmtBytes(f.est_size) : ''"></td>
+                  <td class="c-gain num">
+                    <template x-if="f.est_saving != null">
+                      <span class="gain" :style="'--g:' + Math.max(0, f.est_saving)" x-text="Math.round(f.est_saving * 100) + '%'"></span>
+                    </template>
+                  </td>
+                  <td class="c-rec"><span class="pill" :class="f.recommendation" x-text="recLabel(f.recommendation)"></span></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+          <template x-if="visible().length === 0">
+            <div class="empty">Brak plików dla tego filtra.</div>
+          </template>
+          <template x-if="visible().length > limit">
+            <div class="more"><button class="btn" @click="limit += 300">
+              Pokaż kolejne (<span x-text="visible().length - limit"></span> ukrytych)
+            </button></div>
+          </template>
+        </div>
+
+        <!-- szczegóły pliku -->
+        <template x-if="openFile()">
+          <aside class="drawer" @keydown.escape.window="openId = null">
+            <div class="drawer-head">
+              <div>
+                <div class="fname" x-text="baseName(openFile().rel_path)"></div>
+                <div class="fdir" x-text="openFile().path"></div>
+              </div>
+              <button class="btn small" @click="openId = null">Zamknij</button>
+            </div>
+            <div class="drawer-body">
+              <div class="pill big" :class="openFile().recommendation" x-text="recLabel(openFile().recommendation)"></div>
+              <p x-text="openFile().reason"></p>
+              <template x-if="openFile().notes.length">
+                <ul class="notes"><template x-for="n in openFile().notes"><li x-text="n"></li></template></ul>
+              </template>
+
+              <dl class="kv">
+                <dt>Kontener</dt><dd x-text="openFile().container || '—'"></dd>
+                <dt>Wideo</dt><dd x-text="openFile().vcodec ? (openFile().vcodec + ' · ' + resLabel(openFile()) + ' · ' + (openFile().bit_depth || 8) + '-bit') : '—'"></dd>
+                <dt>Czas</dt><dd x-text="fmtDur(openFile().duration) || '—'"></dd>
+                <dt>Bitrate wideo</dt><dd x-text="fmtRate(openFile().video_bitrate) || '—'"></dd>
+                <dt>Bitrate całość</dt><dd x-text="fmtRate(openFile().total_bitrate) || '—'"></dd>
+                <dt>Rozmiar</dt><dd x-text="fmtBytes(openFile().size)"></dd>
+                <dt>Szacunkowo po</dt><dd x-text="openFile().est_size ? fmtBytes(openFile().est_size) : '—'"></dd>
+              </dl>
+
+              <template x-if="openFile().info && openFile().info.audio && openFile().info.audio.length">
+                <div>
+                  <h3>Ścieżki audio</h3>
+                  <ol class="tracks">
+                    <template x-for="a in openFile().info.audio">
+                      <li>
+                        <span x-text="(a.codec || '?') + ' · ' + (a.channels || '?') + ' kan. · ' + (a.bitrate ? Math.round(a.bitrate/1000) + ' kb/s' : 'bitrate ?')"></span>
+                        <span class="muted" x-text="[a.title, a.language].filter(Boolean).join(' · ')"></span>
+                      </li>
+                    </template>
+                  </ol>
+                </div>
+              </template>
+
+              <div class="row">
+                <button class="btn small" @click="openInExplorer(openFile().path)">Pokaż w Eksploratorze</button>
+                <template x-if="openFile().probe_ok">
+                  <a class="btn small" :href="'/api/files/' + openFile().id + '/probe'" target="_blank">Surowe dane ffprobe</a>
+                </template>
+              </div>
+            </div>
+          </aside>
+        </template>
+
+        <p class="footnote">
+          Szacunki są orientacyjne: liczone z bitrate i rozdzielczości dla AV1 w jakości archiwalnej.
+          Pliki zaznaczone trafią do kolejki kodowania w kolejnej wersji.
+        </p>
+      </div>
+    </template>
+
+    <template x-if="!scan.running && rootId && !files.length">
+      <div class="card empty">W tym folderze nie znaleziono nagrań.</div>
+    </template>
+    <template x-if="!scan.running && !rootId">
+      <div class="card empty">Wskaż folder z nagraniami i kliknij <strong>Skanuj</strong>. Pliki na dysku nie są w żaden sposób zmieniane.</div>
+    </template>
+  </section>
+
+  <!-- ===================================================== DIAGNOSTYKA -->
+  <section x-show="tab === 'diag'">
+    <div class="card">
+      <div class="row between">
+        <div>
+          <h2>Diagnostyka</h2>
+          <p class="muted small">Sprawdza ffmpeg i próbnie koduje 2 s obrazu 1080p60 każdym enkoderem, żeby zobaczyć, co naprawdę działa na tym komputerze.</p>
+        </div>
+        <button class="btn primary" @click="runDiag()" :disabled="diag.running">
+          <span x-text="diag.running ? (diag.progress || 'Trwa…') : (diag.result ? 'Uruchom ponownie' : 'Uruchom test')"></span>
+        </button>
+      </div>
+      <template x-if="diag.finished_at && !diag.running">
+        <p class="small muted" x-text="'Ostatni test: ' + new Date(diag.finished_at * 1000).toLocaleString('pl-PL')"></p>
+      </template>
+      <template x-if="diag.error"><div class="banner bad" x-text="diag.error"></div></template>
+    </div>
+
+    <template x-if="diag.result">
+      <div class="diag-grid">
+        <div class="card">
+          <h3>Rekomendowany enkoder</h3>
+          <template x-if="diag.result.recommended">
+            <div class="reco">
+              <span class="big-name" x-text="diag.result.recommended"></span>
+              <span class="muted" x-text="encInfo(diag.result.recommended)"></span>
+            </div>
+          </template>
+          <template x-if="!diag.result.recommended && diag.running">
+            <p class="muted">Trwa test enkoderów…</p>
+          </template>
+          <template x-if="!diag.result.recommended && !diag.running">
+            <p class="bad-text">Żaden enkoder AV1/HEVC nie działa – sprawdź instalację ffmpeg.</p>
+          </template>
+        </div>
+
+        <div class="card">
+          <h3>System</h3>
+          <dl class="kv">
+            <dt>Aplikacja</dt><dd x-text="'v' + diag.result.system.app_version + ' · Python ' + diag.result.system.python"></dd>
+            <dt>System</dt><dd x-text="diag.result.system.os"></dd>
+            <dt>Procesor</dt><dd x-text="(diag.result.system.cpu || '?') + ' (' + diag.result.system.cpu_threads + ' wątków)'"></dd>
+            <dt>Karty graficzne</dt><dd x-text="diag.result.system.gpus.length ? diag.result.system.gpus.join(', ') : '—'"></dd>
+            <dt>ffmpeg</dt><dd x-text="diag.result.ffmpeg.path ? (diag.result.ffmpeg.version + ' — ' + diag.result.ffmpeg.path) : 'nie znaleziono'"></dd>
+            <dt>ffprobe</dt><dd x-text="diag.result.ffprobe.path || 'nie znaleziono'"></dd>
+            <dt>Twój config</dt><dd>
+              <span x-text="diag.result.config.local"></span>
+              <span class="muted" x-text="diag.result.config.local_exists ? '(istnieje)' : '(nie istnieje – używane są domyślne)'"></span>
+            </dd>
+          </dl>
+        </div>
+
+        <div class="card wide">
+          <h3>Enkodery</h3>
+          <table class="enc">
+            <thead><tr><th>Enkoder</th><th>Kodek</th><th>Sprzęt</th><th>Status</th><th>10-bit</th><th class="num">Szybkość testu*</th></tr></thead>
+            <tbody>
+              <template x-for="e in diag.result.encoders" :key="e.name">
+                <tr :class="{dim: !e.works}">
+                  <td><code x-text="e.name"></code>
+                    <template x-if="e.name === diag.result.recommended"><span class="tag ok">polecany</span></template>
+                  </td>
+                  <td x-text="e.codec"></td>
+                  <td x-text="e.hw"></td>
+                  <td>
+                    <span class="pill" :class="e.works ? 'compress' : (e.compiled ? 'error' : 'skip')"
+                          x-text="e.works ? 'Działa' : (e.compiled ? 'Nie działa' : 'Brak')"></span>
+                    <div class="small muted err" x-show="!e.works && e.error" x-text="e.error"></div>
+                  </td>
+                  <td x-text="e.works ? (e.ten_bit ? 'tak' : 'tylko 8-bit') : ''"></td>
+                  <td class="num" x-text="e.fps ? Math.round(e.fps) + ' fps' : ''"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+          <p class="small muted">* krótki test 1080p60 z czasem uruchomienia enkodera – realna szybkość na długich plikach będzie wyższa, szczególnie na GPU.</p>
+        </div>
+      </div>
+    </template>
+  </section>
+</main>
+</body>
+</html>
