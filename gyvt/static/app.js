@@ -50,8 +50,9 @@ function gyvt() {
     openId: null,
     toast: null,
     queue: { running: false, current: null, stats: { counts: {} }, jobs: [], qualities: {}, settings: null },
-    settingsForm: { encoder: "auto", quality: "balanced", low_priority: true },
-    _queueSig: "",
+    settingsForm: { encoder: "auto", quality: "balanced", low_priority: true, container: "mp4", verify_mode: "full" },
+    _since: null,
+    folder: "",
 
     filters: [
       { key: "all", label: "Wszystkie" },
@@ -102,7 +103,33 @@ function gyvt() {
     // ---------------------------------------------------------------- foldery
     async loadRoots() { this.roots = await api("GET", "/api/roots"); },
 
+    currentRoot() { return this.roots.find((r) => r.id === this.rootId) || null; },
+
+    async pickOutput() {
+      const root = this.currentRoot();
+      if (!root) return;
+      try {
+        const r = await api("POST", "/api/pick-folder?initial=" + encodeURIComponent(root.output_exists ? root.output : root.path));
+        if (r.path) await this.setOutput(r.path);
+      } catch (e) {
+        // Okno wyboru niedostępne – pozwól wpisać ścieżkę ręcznie.
+        const typed = prompt("Wpisz pełną ścieżkę folderu docelowego:", root.output);
+        if (typed) await this.setOutput(typed);
+      }
+    },
+
+    async setOutput(path) {
+      const root = this.currentRoot();
+      if (!root) return;
+      try {
+        const r = await api("PUT", `/api/roots/${root.id}/output`, { path });
+        await this.loadRoots();
+        this.notify("Folder docelowy: " + r.output);
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+
     async selectRoot(r) {
+      this.folder = "";
       this.rootId = r.id;
       this.pathInput = r.path;
       this.openId = null;
@@ -161,16 +188,33 @@ function gyvt() {
 
     // ---------------------------------------------------------------- lista
     byRec(rec) { return this.files.filter((f) => f.recommendation === rec); },
+    topFolder(f) {
+      const p = f.rel_path.replace(/\\/g, "/");
+      const i = p.indexOf("/");
+      return i > 0 ? p.slice(0, i) : "";
+    },
+    folders() {
+      const map = new Map();
+      for (const f of this.files) {
+        const k = this.topFolder(f);
+        const d = map.get(k) || { name: k, count: 0, size: 0 };
+        d.count++; d.size += f.size || 0;
+        map.set(k, d);
+      }
+      return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, "pl"));
+    },
+    scoped() { return this.folder === "" ? this.files : this.files.filter((f) => this.topFolder(f) === this.folder); },
+    scopedRec(rec) { return this.scoped().filter((f) => f.recommendation === rec); },
     selected() { return this.files.filter((f) => f.selected); },
     sum(list, key) { return list.reduce((a, f) => a + (f[key] || 0), 0); },
     archiveAfter() {
       const sel = this.selected();
-      return this.sum(this.files, "size") - (this.sum(sel, "size") - this.sum(sel, "est_size"));
+      return this.sum(this.files, "size") - (this.sum(sel, "size") - this.sumEst(sel));
     },
 
     visible() {
       const q = this.search.trim().toLowerCase();
-      let list = this.files;
+      let list = this.scoped();
       if (this.filter !== "all") list = list.filter((f) => f.recommendation === this.filter);
       if (q) list = list.filter((f) => f.rel_path.toLowerCase().includes(q));
       const k = this.sortKey, d = this.sortDir;
@@ -221,17 +265,38 @@ function gyvt() {
 
     async pollQueue(first = false) {
       let q;
-      try { q = await api("GET", "/api/queue"); } catch (_) { return; }
+      const since = this._since;
+      try { q = await api("GET", "/api/queue" + (since != null ? "?since=" + since : "")); } catch (_) { return; }
       this.queue = q;
+      this._since = q.now;
       if (first && q.settings) this.settingsForm = { ...q.settings };
-      // Gdy zmienił się stan zadań (koniec pliku, próbka gotowa), odśwież tabelę w Archiwum.
-      const sig = q.jobs.map((j) => j.id + ":" + j.status).join(",");
-      if (!first && sig !== this._queueSig && this.rootId) {
-        const keepOpen = this.openId;
+      if (first || since == null || !this.rootId) return;
+      // Odśwież w Archiwum tylko pliki, których dotyczyły zmiany w kolejce.
+      const changed = q.changed_files;
+      if (changed === null) {
         this.files = await api("GET", "/api/files?root_id=" + this.rootId);
-        this.openId = keepOpen;
+      } else if (changed && changed.length) {
+        const fresh = await api("GET", "/api/files?ids=" + changed.join(","));
+        const byId = new Map(fresh.map((f) => [f.id, f]));
+        this.files = this.files.map((f) => byId.get(f.id) || f);
       }
-      this._queueSig = sig;
+    },
+
+    async verifyUnverified() {
+      try {
+        const r = await api("POST", "/api/queue/verify-unverified");
+        await this.pollQueue();
+        this.notify(`Dodano weryfikację: ${r.added}` + (this.queue.running ? "" : ". Kliknij Start."));
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+
+    queuedShown() { return (this.queue.jobs || []).filter((j) => j.status === "queued").length; },
+
+    settingHint() {
+      const c = this.queue.containers && this.queue.containers[this.settingsForm.container];
+      const v = this.queue.verify_modes && this.queue.verify_modes[this.settingsForm.verify_mode];
+      return [c && c.description, v && ("Weryfikacja: " + v.description.charAt(0).toLowerCase() + v.description.slice(1))]
+        .filter(Boolean).join(". ") + ".";
     },
 
     queueStats() {
@@ -239,7 +304,7 @@ function gyvt() {
       return { queued: c.queued || 0, running: c.running || 0, done: c.done || 0, failed: c.failed || 0 };
     },
     queueActiveCount() {
-      return (this.queue.jobs || []).filter((j) => j.status === "queued" || j.status === "running").length;
+      return (this.queue.queued_total || 0) + (this.queue.current ? 1 : 0);
     },
 
     async queueAction(action) {
@@ -317,20 +382,45 @@ function gyvt() {
     },
     sumEst(list) { return list.reduce((a, f) => a + (this.estSize(f) || f.size || 0), 0); },
 
+    _live(fileId) {
+      const c = this.queue.current;
+      if (!c || c.file_id !== fileId || c.kind === "sample") return null;
+      return `${c.phase === "verify" ? "Weryfikacja" : "Kodowanie"} ${Math.floor((c.progress || 0) * 100)}%`;
+    },
     jobLabel(f) {
-      if (f.status === "running") {
-        const c = this.queue.current;
-        return c && c.file_id === f.id && c.kind === "encode" ? `Kodowanie ${Math.floor((c.progress || 0) * 100)}%` : "Kodowanie";
+      const live = this._live(f.id);
+      if (live) return live;
+      if (f.status === "done") {
+        if (f.verify_status === "passed") return "Gotowy ✓";
+        if (f.verify_status === "failed") return "Weryfikacja ✗";
+        return "Do weryfikacji";
       }
+      if (f.status === "failed" && f.verify_status === "failed") return "Weryfikacja ✗";
       return JOB_LABELS[f.status] || "";
+    },
+    jobClass(f) {
+      if (this._live(f.id)) return "job-running";
+      if (f.status === "done") return f.verify_status === "passed" ? "job-done" : (f.verify_status === "failed" ? "job-failed" : "job-unverified");
+      return "job-" + f.status;
     },
     jobStatusLabel(j) {
       if (j.status === "running") {
         const c = this.queue.current;
-        return c && c.job_id === j.id ? `${j.kind === "sample" ? "Próbka" : "Kodowanie"} ${Math.floor((c.progress || 0) * 100)}%` : "Start…";
+        if (!c || c.job_id !== j.id) return "Start…";
+        const what = j.kind === "sample" ? "Próbka" : (c.phase === "verify" ? "Weryfikacja" : "Kodowanie");
+        return `${what} ${Math.floor((c.progress || 0) * 100)}%`;
       }
-      if (j.status === "done") return j.kind === "sample" ? "Gotowa" : "Zakodowany";
+      if (j.status === "done") {
+        if (j.kind === "sample") return "Gotowa";
+        if (j.kind === "verify") return "Zweryfikowany ✓";
+        return j.verify_status === "passed" ? "Gotowy ✓" : (j.verify_status === "failed" ? "Weryfikacja ✗" : "Do weryfikacji");
+      }
       return JOB_LABELS[j.status] || j.status;
+    },
+    jobRowClass(j) {
+      if (j.status === "done" && j.kind === "encode" && j.verify_status !== "passed")
+        return j.verify_status === "failed" ? "job-failed" : "job-unverified";
+      return "job-" + j.status;
     },
     jobSaving(j) {
       if (j.status !== "done" || !j.source_size) return null;

@@ -12,8 +12,21 @@ import os
 from pathlib import Path
 from typing import Any
 
+# v0.2 zapisywała wyniki do <folder>/_gyvt_staging – nazwa zostaje, żeby skaner nadal ją pomijał.
 STAGING_DIR_NAME = "_gyvt_staging"
-PART_SUFFIX = ".gyvt-part.mkv"
+# Gdy skanowany jest cały dysk (np. F:\), folderu "obok" nie ma – wtedy wyniki idą tu.
+ROOT_OUTPUT_NAME = "_gyvt_skompresowane"
+PART_MARK = ".gyvt-part"
+
+CONTAINERS = {
+    "mp4": {"label": "MP4 (zalecany)", "description": "Działa wszędzie: Eksplorator, odtwarzacze, edytory, telefon"},
+    "mkv": {"label": "MKV", "description": "Przyjmie każdy rodzaj ścieżek i napisów"},
+    "same": {"label": "Jak oryginał", "description": "MKV zostaje MKV, reszta trafia do MP4"},
+}
+
+# Co MP4 umie przechować bez konwersji (reszta → automatycznie MKV).
+MP4_AUDIO = {"aac", "mp3", "opus", "ac3", "eac3", "flac", "alac"}
+TEXT_SUBS = {"mov_text", "subrip", "srt", "ass", "ssa", "webvtt", "text"}
 
 QUALITY_PRESETS: dict[str, dict[str, Any]] = {
     "high": {"label": "Archiwalna", "description": "Najwyższa jakość, większe pliki",
@@ -104,6 +117,24 @@ def _color_args(vstream: dict) -> list[str]:
     return args
 
 
+def choose_container(probe: dict, src_path: str, setting: str) -> tuple[str, str | None]:
+    """Zwraca ("mp4" | "mkv", powód gdy MP4 nie dało rady)."""
+    if setting == "mkv":
+        return "mkv", None
+    if setting == "same" and Path(src_path).suffix.lower() in (".mkv", ".webm"):
+        return "mkv", None
+    streams = probe.get("streams") or []
+    for s in streams:
+        kind, codec = s.get("codec_type"), (s.get("codec_name") or "").lower()
+        if kind == "audio" and codec not in MP4_AUDIO:
+            return "mkv", f"Zapisano jako MKV: MP4 nie obsługuje audio {codec}"
+        if kind == "subtitle" and codec not in TEXT_SUBS:
+            return "mkv", f"Zapisano jako MKV: MP4 nie obsługuje napisów {codec}"
+        if kind == "attachment":
+            return "mkv", "Zapisano jako MKV: plik ma załączniki (np. czcionki napisów)"
+    return "mp4", None
+
+
 def build_command(
     ffmpeg: str,
     src: str,
@@ -114,6 +145,7 @@ def build_command(
     quality: str,
     ten_bit: bool,
     target_bpp: float,
+    container: str = "mp4",
     sample: tuple[float, float] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Zwraca (argumenty, uwagi). `sample` = (start, długość) dla próbnego fragmentu."""
@@ -123,6 +155,7 @@ def build_command(
                   and not (s.get("disposition") or {}).get("attached_pic")), None)
     if video is None:
         raise ValueError("Brak ścieżki wideo")
+    mp4 = container == "mp4"
 
     cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-v", "error"]
     if sample:
@@ -131,54 +164,105 @@ def build_command(
 
     maps = ["-map", f"0:{video['index']}"]
     sub_overrides: list[str] = []
+    titles: list[str] = []
     sub_idx = 0
+    out_idx = 1  # 0 = wideo
     skipped = 0
     for s in streams:
         kind = s.get("codec_type")
         if s is video:
             continue
+        if kind in ("audio", "subtitle") and mp4:
+            # MP4 nie przenosi tagu "title" – nazwy ścieżek (np. "Gra", "Mikrofon") zapisujemy jako handler_name.
+            title = next((v for k, v in (s.get("tags") or {}).items() if k.lower() == "title"), None)
+            if title:
+                titles += [f"-metadata:s:{out_idx}", f"handler_name={title}"]
         if kind == "audio":
             maps += ["-map", f"0:{s['index']}"]
+            out_idx += 1
         elif kind == "subtitle":
             maps += ["-map", f"0:{s['index']}"]
-            if s.get("codec_name") == "mov_text":  # napisy z MP4 nie wejdą do MKV bez konwersji
+            out_idx += 1
+            codec = s.get("codec_name")
+            if mp4 and codec != "mov_text":
+                sub_overrides += [f"-c:s:{sub_idx}", "mov_text"]
+            elif not mp4 and codec == "mov_text":  # napisy z MP4 nie wejdą do MKV bez konwersji
                 sub_overrides += [f"-c:s:{sub_idx}", "srt"]
             sub_idx += 1
-        elif kind == "attachment" and not sample:
+        elif kind == "attachment" and not mp4 and not sample:
             maps += ["-map", f"0:{s['index']}"]
         else:
             skipped += 1
     if skipped:
-        notes.append(f"Pominięto {skipped} dodatkowych ścieżek (dane/okładki), których MKV nie potrzebuje")
+        notes.append(f"Pominięto {skipped} dodatkowych ścieżek (dane/okładki/znaczniki czasu)")
 
     cmd += maps
-    cmd += ["-map_metadata", "0", "-map_chapters", "-1" if sample else "0"]
-    cmd += ["-c:a", "copy", "-c:s", "copy", "-c:t", "copy", *sub_overrides]
+    cmd += ["-map_metadata", "0", "-map_chapters", "-1" if sample else "0", *titles]
+    cmd += ["-c:a", "copy", "-c:s", "copy"]
+    if not mp4:
+        cmd += ["-c:t", "copy"]
+    cmd += sub_overrides
     cmd += video_args(encoder, info, quality, ten_bit, target_bpp)
     cmd += ["-pix_fmt", pix_fmt(encoder, ten_bit)]
+    if mp4 and ENCODER_CODEC.get(encoder) == "HEVC":
+        cmd += ["-tag:v", "hvc1"]  # bez tego HEVC w MP4 nie odtworzy się na Apple / w części odtwarzaczy
     cmd += _color_args(video)
     cmd += ["-fps_mode", "passthrough", "-max_muxing_queue_size", "4096"]
-    cmd += ["-progress", "pipe:1", "-nostats", "-f", "matroska", out]
+    cmd += ["-progress", "pipe:1", "-nostats", "-f", "mp4" if mp4 else "matroska", out]
 
     if info.get("hdr"):
         notes.append("HDR: znaczniki koloru przepisane ze źródła; metadane mastering display mogą nie zostać zachowane")
     return cmd, notes
 
 
-def staging_path(root: str, rel_path: str) -> Path:
-    """Ścieżka wyniku w _gyvt_staging z zachowaniem struktury folderów, zawsze .mkv."""
+def default_output_dir(root: str) -> str:
+    """Domyślny folder docelowy: obok skanowanego, np. F:\\Plays2023 → F:\\Plays2023 (skompresowane).
+    Dla całego dysku (F:\\) – podfolder _gyvt_skompresowane (skaner go pomija)."""
+    root_path = Path(os.path.normpath(root))
+    if root_path.parent == root_path or not root_path.name:
+        return str(root_path / ROOT_OUTPUT_NAME)
+    return str(root_path.parent / f"{root_path.name} (skompresowane)")
+
+
+def resolve_output_dir(root: str, stored: str | None) -> str:
+    return stored or default_output_dir(root)
+
+
+def output_path(output_dir: str, root: str, rel_path: str, ext: str) -> Path:
+    """Ścieżka wyniku w folderze docelowym z zachowaniem struktury podfolderów."""
     rel = Path(rel_path)
     src = Path(root) / rel
-    out_name = rel.stem + ".mkv"
-    if rel.suffix.lower() != ".mkv":
-        # Jeśli obok leży plik o tej samej nazwie w .mkv, nie nadpisujmy jego wyniku.
-        if (src.parent / out_name).exists():
-            out_name = f"{rel.stem}_{rel.suffix.lstrip('.').lower()}.mkv"
-    return Path(root) / STAGING_DIR_NAME / rel.parent / out_name
+    name = f"{rel.stem}.{ext}"
+    # Jeśli obok oryginału leży inny plik o tej samej nazwie (np. klip.mp4 i klip.mkv),
+    # dopisz oryginalne rozszerzenie, żeby wyniki się nie nadpisały.
+    try:
+        twins = [n for n in os.listdir(src.parent)
+                 if os.path.splitext(n)[0] == rel.stem and n != rel.name
+                 and os.path.splitext(n)[1].lower() in (".mkv", ".mp4", ".mov", ".avi", ".flv", ".ts",
+                                                         ".m2ts", ".webm", ".wmv")]
+    except OSError:
+        twins = []
+    if twins:
+        name = f"{rel.stem}_{rel.suffix.lstrip('.').lower()}.{ext}"
+    return Path(output_dir) / rel.parent / name
 
 
 def part_path(final: Path) -> Path:
-    return final.with_name(final.stem + PART_SUFFIX)
+    """Plik roboczy: klip.gyvt-part.mp4 – właściwą nazwę dostaje dopiero po weryfikacji."""
+    return final.with_name(final.stem + PART_MARK + final.suffix)
+
+
+def same_file(a: str | os.PathLike, b: str | os.PathLike) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def is_inside(path: str | os.PathLike, base: str | os.PathLike) -> bool:
+    p = os.path.normcase(os.path.abspath(path))
+    b = os.path.normcase(os.path.abspath(base))
+    try:
+        return os.path.commonpath([p, b]) == b
+    except ValueError:  # różne dyski na Windows
+        return False
 
 
 def remove_quietly(path: str | os.PathLike | None) -> None:

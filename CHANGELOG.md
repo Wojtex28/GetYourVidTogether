@@ -1,5 +1,24 @@
 # Zmiany
 
+## v0.3.0 – 2026-12-06
+
+Weryfikacja, folder docelowy i MP4.
+
+- **Folder docelowy** dla każdego zeskanowanego folderu – domyślnie obok, np. `F:\Plays2023 (skompresowane)`,
+  można zmienić przyciskiem **Zmień…** pod listą folderów. Struktura podfolderów i daty plików zachowane.
+  Folder docelowy nie może być folderem z oryginałami; skaner go pomija.
+- **Format pliku**: domyślnie **MP4** (miniatury w Eksploratorze, działa wszędzie), do wyboru MKV albo „Jak oryginał”.
+  Gdy plik ma ścieżki, których MP4 nie pomieści (np. audio PCM, napisy-obrazki), zapisuje się jako MKV z wyjaśnieniem.
+  Nazwy ścieżek audio (np. „Gra”, „Mikrofon”) zachowane także w MP4.
+- **Weryfikacja** każdego zakodowanego pliku: długość zgodna z oryginałem, te same ścieżki audio i napisy,
+  dekodowanie bez błędów (pełne albo szybkie – 3 fragmenty). Plik dostaje właściwą nazwę **dopiero po udanej
+  weryfikacji** – w folderze docelowym plik pod normalną nazwą = plik sprawdzony.
+- Weryfikacja wyników z v0.2 (z `_gyvt_staging`) przyciskiem w zakładce Kolejka.
+- Statusy: Gotowy ✓ / Do weryfikacji / Weryfikacja ✗, z powodem w szczegółach pliku.
+- **Filtr po folderze** w Archiwum (u Ciebie: po grze) z liczbą plików i rozmiarem.
+- Wydajność przy tysiącach plików: lista zadań pokazuje bieżące + pierwsze 100 oczekujących,
+  Archiwum odświeża tylko pliki, które się zmieniły.
+
 ## v0.2.0 – 2026-12-06
 
 Kodowanie. Wyniki trafiają do `_gyvt_staging` w skanowanym folderze – oryginały nadal nie są ruszane.

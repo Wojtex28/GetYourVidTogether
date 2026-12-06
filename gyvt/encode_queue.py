@@ -1,8 +1,15 @@
-"""Kolejka kodowania: jeden worker w tle, który koduje pliki po kolei.
+"""Kolejka kodowania: jeden worker w tle, który przetwarza pliki po kolei.
+
+Przebieg kodowania jednego pliku:
+1. kodowanie do  <folder docelowy>/<podfoldery>/klip.gyvt-part.mp4
+2. weryfikacja tego pliku (długość, ścieżki, dekodowanie – patrz verify.py)
+3. dopiero po udanej weryfikacji zmiana nazwy na klip.mp4
+
+Dzięki temu w folderze docelowym plik pod "normalną" nazwą = plik sprawdzony.
+Nieudana weryfikacja → plik roboczy jest kasowany, zadanie ma status błędu z powodem.
 
 - Próbki (20 s ze środka nagrania) mają pierwszeństwo i działają też przy wstrzymanej kolejce.
-- Wynik powstaje najpierw jako *.gyvt-part.mkv i dopiero po udanym zakończeniu dostaje
-  właściwą nazwę – w _gyvt_staging nigdy nie leży niedokończony plik pod "dobrą" nazwą.
+- Zadania "verify" sprawdzają wyniki zakodowane wcześniej (np. w v0.2, bez weryfikacji).
 - Po restarcie aplikacji przerwane zadanie wraca do kolejki, a kolejka czeka na "Start".
 """
 
@@ -16,22 +23,32 @@ import subprocess
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import analyzer
+from . import analyzer, verify
 from .db import Database
 from .diagnostics import Diagnostics, _explain_error
-from .encoding import (QUALITY_PRESETS, SUPPORTED_ENCODERS, build_command, part_path,
-                       remove_quietly, staging_path)
-from .ffmpeg import find_binaries, popen, run
+from .encoding import (CONTAINERS, QUALITY_PRESETS, SUPPORTED_ENCODERS, build_command, choose_container,
+                       output_path, part_path, remove_quietly, resolve_output_dir, same_file)
+from .ffmpeg import ProbeError, find_binaries, popen, probe, run
 
 log = logging.getLogger("gyvt.queue")
 
 SAMPLE_SECONDS = 20.0
 FREE_SPACE_MARGIN = 512 * 1024 * 1024  # zapas na dysku docelowym ponad szacowany rozmiar
 
-DEFAULT_SETTINGS = {"encoder": "auto", "quality": "balanced", "low_priority": True}
+DEFAULT_SETTINGS = {"encoder": "auto", "quality": "balanced", "low_priority": True,
+                    "container": "mp4", "verify_mode": "full"}
+
+
+@dataclass
+class RunResult:
+    returncode: int | None = None
+    frames: int = 0
+    lines: list[str] = field(default_factory=list)
+    aborted: str | None = None  # None | "requeue" | "cancel"
 
 
 class EncodeQueue:
@@ -44,20 +61,41 @@ class EncodeQueue:
         self._wake = threading.Event()
         self._running = False
         self._proc: subprocess.Popen | None = None
-        self._abort: str | None = None  # None | "requeue" | "cancel"
+        self._abort: str | None = None
         self._current: dict[str, Any] | None = None
         self._message: dict[str, str] | None = None
+        # (czas, id pliku) – UI dociąga tylko pliki, które się zmieniły, zamiast całej listy.
+        self._changes: deque[tuple[float, int]] = deque(maxlen=5000)
 
         for job in db.reset_interrupted():
-            if job.get("output_path"):
+            if job.get("output_path") and job["kind"] != "verify":
                 remove_quietly(part_path(Path(job["output_path"])))
         threading.Thread(target=self._loop, name="encode-queue", daemon=True).start()
+
+    # ------------------------------------------------------------------ zmiany dla UI
+    def mark_changed(self, *file_ids: int) -> None:
+        now = time.time()
+        with self._lock:
+            for fid in file_ids:
+                self._changes.append((now, fid))
+
+    def changes_since(self, since: float) -> list[int] | None:
+        """Id plików zmienionych od `since`. None = zmian za dużo, odśwież całą listę."""
+        with self._lock:
+            if self._changes and len(self._changes) == self._changes.maxlen and self._changes[0][0] > since:
+                return None
+            ids = {fid for ts, fid in self._changes if ts > since}
+        return None if len(ids) > 300 else sorted(ids)
 
     # ------------------------------------------------------------------ ustawienia
     def settings(self) -> dict[str, Any]:
         s = {**DEFAULT_SETTINGS, **self.db.get_settings()}
         if s["quality"] not in QUALITY_PRESETS:
             s["quality"] = "balanced"
+        if s["container"] not in CONTAINERS:
+            s["container"] = "mp4"
+        if s["verify_mode"] not in verify.VERIFY_MODES:
+            s["verify_mode"] = "full"
         return s
 
     def update_settings(self, values: dict[str, Any]) -> dict[str, Any]:
@@ -66,24 +104,26 @@ class EncodeQueue:
             if values["encoder"] != "auto" and values["encoder"] not in SUPPORTED_ENCODERS:
                 raise ValueError("Nieznany enkoder")
             clean["encoder"] = values["encoder"]
-        if "quality" in values:
-            if values["quality"] not in QUALITY_PRESETS:
-                raise ValueError("Nieznany poziom jakości")
-            clean["quality"] = values["quality"]
+        for key, allowed, msg in (("quality", QUALITY_PRESETS, "Nieznany poziom jakości"),
+                                  ("container", CONTAINERS, "Nieznany format pliku"),
+                                  ("verify_mode", verify.VERIFY_MODES, "Nieznany tryb weryfikacji")):
+            if key in values:
+                if values[key] not in allowed:
+                    raise ValueError(msg)
+                clean[key] = values[key]
         if "low_priority" in values:
             clean["low_priority"] = bool(values["low_priority"])
         self.db.set_settings(clean)
         return self.settings()
 
-    def _diag_encoders(self) -> dict[str, dict]:
-        result = (self.diagnostics.status() or {}).get("result") or {}
-        return {e["name"]: e for e in result.get("encoders", [])}
+    def _diag(self) -> dict:
+        return (self.diagnostics.status() or {}).get("result") or {}
 
     def resolve_encoder(self) -> tuple[str | None, bool, str | None]:
         """(enkoder, 10-bit, ostrzeżenie). 'auto' = polecany z diagnostyki, a bez niej SVT-AV1."""
         chosen = self.settings()["encoder"]
-        diag = self._diag_encoders()
-        result = (self.diagnostics.status() or {}).get("result") or {}
+        result = self._diag()
+        diag = {e["name"]: e for e in result.get("encoders", [])}
         if chosen == "auto":
             chosen = result.get("recommended") or "libsvtav1"
         entry = diag.get(chosen)
@@ -120,6 +160,7 @@ class EncodeQueue:
         job = self.db.get_job(job_id)
         if job and job["status"] != "running":
             self.db.delete_job(job_id)
+            self.mark_changed(job["file_id"])
 
     def retry_job(self, job_id: int) -> None:
         job = self.db.get_job(job_id)
@@ -127,14 +168,15 @@ class EncodeQueue:
             return
         self.db.delete_job(job_id)
         self.db.add_jobs([job["file_id"]], job["kind"], force=True)
+        self.mark_changed(job["file_id"])
         self._wake.set()
 
-    def notify_added(self) -> None:
+    def notify_added(self, file_ids: list[int]) -> None:
+        self.mark_changed(*file_ids)
         self._wake.set()
 
     def _kill(self) -> None:
-        # Wynik przerwanego zadania i tak wyrzucamy, więc nie czekamy na łagodne zamknięcie
-        # (ffmpeg po SIGTERM potrafi jeszcze długo "domykać" plik).
+        # Wynik przerwanego zadania i tak wyrzucamy, więc nie czekamy na łagodne zamknięcie.
         try:
             if self._proc and self._proc.poll() is None:
                 self._proc.kill()
@@ -149,12 +191,11 @@ class EncodeQueue:
             message = self._message
         stats = self.db.queue_stats()
         speed = stats["avg_speed"]
-        if current and current.get("kind") == "encode" and current.get("speed"):
+        if not speed and current and current.get("kind") == "encode" and current.get("speed"):
             speed = current["speed"]
-        remaining = stats["remaining_duration"]
         eta_total = None
         if speed:
-            eta_total = remaining / speed
+            eta_total = stats["remaining_duration"] / speed
             if current and current.get("kind") == "encode" and current.get("eta"):
                 eta_total += current["eta"]
         enc, ten_bit, warn = self.resolve_encoder()
@@ -169,6 +210,9 @@ class EncodeQueue:
             "encoder_warning": warn,
             "qualities": {k: {"label": v["label"], "description": v["description"]}
                           for k, v in QUALITY_PRESETS.items()},
+            "containers": CONTAINERS,
+            "verify_modes": verify.VERIFY_MODES,
+            "now": time.time(),
         }
 
     # ------------------------------------------------------------------ worker
@@ -186,117 +230,79 @@ class EncodeQueue:
                     self._wake.wait(timeout=2)
                     self._wake.clear()
                     continue
-                self._run_job(job)
+                try:
+                    self._run_job(job)
+                finally:
+                    with self._lock:
+                        self._current = None
+                        self._proc = None
+                    self.mark_changed(job["file_id"])
             except Exception:  # worker nie może umrzeć
                 log.exception("Błąd w pętli kolejki")
                 time.sleep(2)
 
-    def _fail(self, job: dict, error: str, pause: bool = False) -> None:
-        self.db.update_job(job["id"], status="failed", error=error, finished_at=time.time())
+    def _fail(self, job: dict, error: str, pause: bool = False, **extra: Any) -> None:
+        self.db.update_job(job["id"], status="failed", error=error, finished_at=time.time(), **extra)
         if pause:
             with self._lock:
                 self._running = False
                 self._message = {"kind": "bad", "text": error}
 
+    def _pause_with(self, job: dict, text: str) -> None:
+        """Zadanie wraca do kolejki, a kolejka staje – np. brak miejsca albo zły enkoder."""
+        self.db.update_job(job["id"], status="queued", started_at=None)
+        with self._lock:
+            self._running = False
+            self._message = {"kind": "bad", "text": text}
+
+    def _handle_abort(self, job: dict, abort: str, part: Path | None) -> None:
+        if part is not None:
+            remove_quietly(part)
+        if abort == "requeue":
+            self.db.update_job(job["id"], status="queued", started_at=None, progress=None, fps=None, speed=None)
+        else:
+            self.db.delete_job(job["id"])
+
     def _run_job(self, job: dict) -> None:
         f = self.db.file_for_work(job["file_id"])
         if not f or not f["info"] or not f["probe"]:
             return self._fail(job, "Brak danych o pliku – zeskanuj folder ponownie")
+        bins = find_binaries(self.cfg)
+        if not bins.ffmpeg or not bins.ffprobe:
+            return self._fail(job, "Nie znaleziono ffmpeg/ffprobe – sprawdź zakładkę Diagnostyka", pause=True)
+        if job["kind"] == "verify":
+            return self._verify_existing(job, f, bins)
         if not os.path.exists(f["path"]):
             return self._fail(job, "Plik źródłowy nie istnieje (przeniesiony lub usunięty?)")
-        bins = find_binaries(self.cfg)
-        if not bins.ffmpeg:
-            return self._fail(job, "Nie znaleziono ffmpeg – sprawdź zakładkę Diagnostyka", pause=True)
+        return self._encode(job, f, bins)
 
-        encoder, ten_bit, warn = self.resolve_encoder()
-        if not encoder:
-            self.db.update_job(job["id"], status="queued")
-            with self._lock:
-                self._running = False
-                self._message = {"kind": "bad", "text": warn or "Brak działającego enkodera"}
-            return
-        settings = self.settings()
-        quality = settings["quality"]
-        info = f["info"]
-        duration = float(f["duration"] or info.get("duration") or 0)
-        if duration <= 0:
-            return self._fail(job, "Nieznana długość nagrania")
-        target_bpp = analyzer._target_bpp(int(info.get("height") or 1080), self.cfg["analysis"]["target_bpp"])
-
-        is_sample = job["kind"] == "sample"
-        sample_range = None
-        if is_sample:
-            length = min(SAMPLE_SECONDS, duration)
-            start = max(0.0, duration / 2 - length / 2)
-            sample_range = (start, length)
-            self.samples_dir.mkdir(parents=True, exist_ok=True)
-            final = self.samples_dir / f"sample_{f['id']}.mkv"
-            part = self.samples_dir / f"sample_{f['id']}.part.mkv"
-            media_duration = length
-        else:
-            final = staging_path(f["root"], f["rel_path"])
-            part = part_path(final)
-            try:
-                final.parent.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                return self._fail(job, f"Nie mogę utworzyć folderu {final.parent}: {exc}", pause=True)
-            media_duration = duration
-            need = int((f.get("size") or 0) * 0.6) + FREE_SPACE_MARGIN
-            try:
-                free = shutil.disk_usage(final.parent).free
-                if free < need:
-                    self.db.update_job(job["id"], status="queued")
-                    with self._lock:
-                        self._running = False
-                        self._message = {"kind": "bad", "text": (
-                            f"Za mało miejsca na dysku docelowym ({free / 1e9:.1f} GB wolne). "
-                            "Kolejka wstrzymana.")}
-                    return
-            except OSError:
-                pass
-
+    # ------------------------------------------------------------------ uruchamianie ffmpeg
+    def _run_ffmpeg(self, cmd: list[str], media_duration: float, low_priority: bool,
+                    progress_base: float = 0.0, progress_span: float = 1.0) -> RunResult:
+        """Uruchamia ffmpeg z -progress pipe:1 i aktualizuje postęp bieżącego zadania.
+        progress_base/span pozwalają złożyć postęp z kilku uruchomień (np. 3 fragmenty)."""
+        res = RunResult()
+        tail: deque[str] = deque(maxlen=80)
         try:
-            cmd, notes = build_command(bins.ffmpeg, f["path"], str(part), f["probe"], info, encoder,
-                                       quality, ten_bit, target_bpp, sample_range)
-        except ValueError as exc:
-            return self._fail(job, str(exc))
-
-        started = time.time()
-        self.db.update_job(job["id"], status="running", started_at=started, encoder=encoder,
-                           quality=quality, command=subprocess.list2cmdline(cmd),
-                           output_path=str(final), media_duration=media_duration,
-                           notes_json=json.dumps(notes), error=None)
-        with self._lock:
-            self._abort = None
-            self._current = {
-                "job_id": job["id"], "file_id": f["id"], "kind": job["kind"], "rel_path": f["rel_path"],
-                "encoder": encoder, "quality": quality, "ten_bit": ten_bit, "started_at": started,
-                "media_duration": media_duration, "source_size": f["size"],
-                "progress": 0.0, "fps": None, "speed": None, "eta": None, "out_size": 0, "est_final": None,
-                "output_path": str(final),
-            }
-
-        stderr_tail: deque[str] = deque(maxlen=80)
-        try:
-            proc = popen(cmd, low_priority=bool(settings.get("low_priority", True)))
+            proc = popen(cmd, low_priority=low_priority)
         except OSError as exc:
-            with self._lock:
-                self._current = None
-            return self._fail(job, f"Nie udało się uruchomić ffmpeg: {exc}")
+            res.returncode = -1
+            res.lines = [f"Nie udało się uruchomić ffmpeg: {exc}"]
+            return res
         with self._lock:
             self._proc = proc
+            if self._abort:  # przerwanie przyszło między uruchomieniami
+                self._kill()
 
         def read_stderr() -> None:
             assert proc.stderr is not None
             for line in proc.stderr:
                 line = line.strip()
                 if line:
-                    stderr_tail.append(line)
+                    tail.append(line)
 
         err_thread = threading.Thread(target=read_stderr, daemon=True)
         err_thread.start()
-
-        frames = 0
         block: dict[str, str] = {}
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -307,62 +313,220 @@ class EncodeQueue:
             if key != "progress":
                 continue
             if block.get("frame", "").isdigit():
-                frames = int(block["frame"])
-            self._update_progress(block, media_duration)
+                res.frames = int(block["frame"])
+            self._update_progress(block, media_duration, progress_base, progress_span)
             block = {}
         proc.wait()
         err_thread.join(timeout=5)
-
         with self._lock:
-            abort = self._abort
-            self._abort = None
+            res.aborted = self._abort
             self._proc = None
-            self._current = None
+        res.returncode = proc.returncode
+        res.lines = list(tail)
+        return res
 
+    def _set_phase(self, phase: str) -> None:
+        with self._lock:
+            if self._current:
+                self._current.update(phase=phase, progress=0.0, fps=None, speed=None, eta=None)
+
+    # ------------------------------------------------------------------ weryfikacja
+    def _verify_file(self, bins: Any, path: Path, src_probe: dict, codec: str, mode: str,
+                     low_priority: bool, sample_length: float | None = None) -> tuple[list[str], str | None]:
+        """Zwraca (problemy, przerwanie)."""
+        self._set_phase("verify")
+        try:
+            out_probe = probe(bins.ffprobe, str(path))
+        except ProbeError as exc:
+            return [f"Nie da się odczytać wyniku: {exc}"], None
+        problems = verify.check_structure(out_probe, src_probe, codec, sample_length)
+        if problems:
+            return problems, None
+        try:
+            duration = float(out_probe["format"]["duration"])
+        except (KeyError, TypeError, ValueError):
+            duration = 0.0
+        commands = verify.decode_commands(bins.ffmpeg, str(path), mode, duration)
+        total = sum(seconds for _, seconds in commands) or 1.0
+        done = 0.0
+        for cmd, seconds in commands:
+            r = self._run_ffmpeg(cmd, seconds, low_priority, done / total, seconds / total)
+            if r.aborted:
+                return [], r.aborted
+            error = verify.summarize_decode_errors(r.lines)
+            if r.returncode != 0 or error:
+                return [error or f"Dekodowanie zakończone kodem {r.returncode}"], None
+            done += seconds
+        return [], None
+
+    def _verify_existing(self, job: dict, f: dict, bins: Any) -> None:
+        """Weryfikacja wyniku zakodowanego wcześniej (np. w v0.2 bez weryfikacji)."""
+        target = self.db.get_job(job["target_job_id"]) if job.get("target_job_id") else None
+        if not target or target["status"] != "done" or not target.get("output_path"):
+            return self._fail(job, "Nie ma czego weryfikować – brak udanego kodowania")
+        out = Path(target["output_path"])
+        if not out.exists():
+            self.db.update_job(target["id"], verify_status="failed", verify_error="Plik wyniku nie istnieje")
+            return self._fail(job, f"Plik wyniku nie istnieje: {out}")
+        settings = self.settings()
+        started = time.time()
+        self.db.update_job(job["id"], status="running", started_at=started, output_path=str(out),
+                           encoder=target["encoder"], media_duration=f["duration"], error=None)
+        with self._lock:
+            self._abort = None
+            self._current = self._current_info(job, f, target["encoder"] or "", target.get("quality") or "",
+                                               float(f["duration"] or 0), str(out), phase="verify")
+        problems, abort = self._verify_file(bins, out, f["probe"], verify.expected_codec(target["encoder"] or ""),
+                                            settings["verify_mode"], bool(settings["low_priority"]))
         if abort:
-            remove_quietly(part)
-            if abort == "requeue":
-                self.db.update_job(job["id"], status="queued", started_at=None, progress=None,
-                                   fps=None, speed=None)
-            else:
-                self.db.delete_job(job["id"])
-            return
+            return self._handle_abort(job, abort, None)
+        now = time.time()
+        if problems:
+            msg = "; ".join(problems)
+            self.db.update_job(target["id"], verify_status="failed", verify_error=msg, verified_at=now)
+            return self._fail(job, "Weryfikacja nieudana: " + msg, verify_status="failed")
+        self.db.update_job(target["id"], verify_status="passed", verify_error=None, verified_at=now)
+        self.db.update_job(job["id"], status="done", finished_at=now, progress=1.0, verify_status="passed",
+                           verified_at=now)
 
-        wall = time.time() - started
-        if proc.returncode == 0 and part.exists() and part.stat().st_size > 0:
-            try:
-                os.replace(part, final)
-                if not is_sample:
-                    src_mtime = os.stat(f["path"]).st_mtime
-                    os.utime(final, (time.time(), src_mtime))
-            except OSError as exc:
-                remove_quietly(part)
-                return self._fail(job, f"Nie udało się zapisać wyniku: {exc}")
-            out_size = final.stat().st_size
-            self.db.update_job(job["id"], status="done", finished_at=time.time(), progress=1.0,
-                               out_size=out_size, speed=media_duration / wall if wall > 0 else None,
-                               fps=frames / wall if wall > 0 and frames else None)
-            if is_sample:
-                est = int(out_size / media_duration * duration)
-                self.db.set_sample_result(f["id"], est, frames / wall if wall > 0 and frames else None,
-                                          encoder, quality)
-                self._extract_original_fragment(bins.ffmpeg, f, sample_range)
-            log.info("Zakończono %s: %s → %.1f MB", job["kind"], f["rel_path"], out_size / 1e6)
+    # ------------------------------------------------------------------ kodowanie
+    def _current_info(self, job: dict, f: dict, encoder: str, quality: str, media_duration: float,
+                      output: str, phase: str) -> dict[str, Any]:
+        return {
+            "job_id": job["id"], "file_id": f["id"], "kind": job["kind"], "rel_path": f["rel_path"],
+            "encoder": encoder, "quality": quality, "started_at": time.time(), "phase": phase,
+            "media_duration": media_duration, "source_size": f["size"],
+            "progress": 0.0, "fps": None, "speed": None, "eta": None, "out_size": 0, "est_final": None,
+            "output_path": output,
+        }
+
+    def _encode(self, job: dict, f: dict, bins: Any) -> None:
+        encoder, ten_bit, warn = self.resolve_encoder()
+        if not encoder:
+            return self._pause_with(job, warn or "Brak działającego enkodera")
+        settings = self.settings()
+        quality = settings["quality"]
+        low_priority = bool(settings["low_priority"])
+        info = f["info"]
+        duration = float(f["duration"] or info.get("duration") or 0)
+        if duration <= 0:
+            return self._fail(job, "Nieznana długość nagrania")
+        target_bpp = analyzer._target_bpp(int(info.get("height") or 1080), self.cfg["analysis"]["target_bpp"])
+        container, container_note = choose_container(f["probe"], f["path"], settings["container"])
+
+        is_sample = job["kind"] == "sample"
+        sample_range = None
+        if is_sample:
+            length = min(SAMPLE_SECONDS, duration)
+            sample_range = (max(0.0, duration / 2 - length / 2), length)
+            self.samples_dir.mkdir(parents=True, exist_ok=True)
+            for old in self.samples_dir.glob(f"sample_{f['id']}.*"):
+                remove_quietly(old)
+            final = self.samples_dir / f"sample_{f['id']}.{container}"
+            media_duration = length
         else:
+            out_dir = resolve_output_dir(f["root"], f.get("output_dir"))
+            final = output_path(out_dir, f["root"], f["rel_path"], container)
+            media_duration = duration
+        part = part_path(final)
+
+        if not is_sample:
+            # Twarde zabezpieczenie: wynik nigdy nie może trafić w miejsce oryginału.
+            if same_file(final, f["path"]) or same_file(part, f["path"]):
+                return self._fail(job, "Folder docelowy wskazuje na oryginał – zmień folder docelowy", pause=True)
+            try:
+                final.parent.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                return self._fail(job, f"Nie mogę utworzyć folderu {final.parent}: {exc}", pause=True)
+            need = int((f.get("size") or 0) * 0.6) + FREE_SPACE_MARGIN
+            try:
+                free = shutil.disk_usage(final.parent).free
+                if free < need:
+                    return self._pause_with(job, f"Za mało miejsca na dysku docelowym ({free / 1e9:.1f} GB wolne). "
+                                                 "Kolejka wstrzymana.")
+            except OSError:
+                pass
+
+        try:
+            cmd, notes = build_command(bins.ffmpeg, f["path"], str(part), f["probe"], info, encoder, quality,
+                                       ten_bit, target_bpp, container, sample_range)
+        except ValueError as exc:
+            return self._fail(job, str(exc))
+        if container_note:
+            notes.insert(0, container_note)
+
+        started = time.time()
+        self.db.update_job(job["id"], status="running", started_at=started, encoder=encoder, quality=quality,
+                           command=subprocess.list2cmdline(cmd), output_path=str(final), container=container,
+                           media_duration=media_duration, notes_json=json.dumps(notes), error=None,
+                           verify_status=None, verify_error=None)
+        with self._lock:
+            self._abort = None
+            self._current = self._current_info(job, f, encoder, quality, media_duration, str(final), "encode")
+            self._current["ten_bit"] = ten_bit
+        self.mark_changed(f["id"])
+
+        r = self._run_ffmpeg(cmd, media_duration, low_priority)
+        if r.aborted:
+            return self._handle_abort(job, r.aborted, part)
+        encode_wall = time.time() - started
+
+        if r.returncode != 0 or not part.exists() or part.stat().st_size == 0:
             remove_quietly(part)
-            lines = [l for l in stderr_tail if not l.startswith("Svt[")]
-            error = _explain_error(encoder, "\n".join(lines), proc.returncode)
-            # Enkoder nie wystartował w ogóle – kolejne pliki skończyłyby się tak samo.
+            lines = [l for l in r.lines if not l.startswith("Svt[")]
+            error = _explain_error(encoder, "\n".join(lines), r.returncode)
             encoder_broken = any("Error while opening encoder" in l for l in lines)
-            self._fail(job, error, pause=encoder_broken)
-            if encoder_broken:
+            self._fail(job, error)
+            if encoder_broken:  # kolejne pliki skończyłyby się tak samo
                 with self._lock:
+                    self._running = False
                     self._message = {"kind": "bad", "text": (
                         f"Enkoder {encoder} nie uruchomił się – kolejka wstrzymana. "
                         "Wybierz inny enkoder albo uruchom Diagnostykę.")}
             log.warning("Błąd kodowania %s: %s", f["rel_path"], lines[-3:])
+            return
 
-    def _update_progress(self, block: dict[str, str], media_duration: float) -> None:
+        fps = r.frames / encode_wall if encode_wall > 0 and r.frames else None
+        out_size = part.stat().st_size
+
+        if is_sample:
+            try:
+                os.replace(part, final)
+            except OSError as exc:
+                remove_quietly(part)
+                return self._fail(job, f"Nie udało się zapisać próbki: {exc}")
+            self.db.update_job(job["id"], status="done", finished_at=time.time(), progress=1.0,
+                               out_size=out_size, speed=media_duration / encode_wall, fps=fps)
+            self.db.set_sample_result(f["id"], int(out_size / media_duration * duration), fps, encoder, quality)
+            self._extract_original_fragment(bins.ffmpeg, f, sample_range)
+            return
+
+        # --- weryfikacja przed nadaniem właściwej nazwy
+        problems, abort = self._verify_file(bins, part, f["probe"], verify.expected_codec(encoder),
+                                            settings["verify_mode"], low_priority)
+        if abort:
+            return self._handle_abort(job, abort, part)
+        now = time.time()
+        if problems:
+            remove_quietly(part)
+            msg = "; ".join(problems)
+            log.warning("Weryfikacja nieudana %s: %s", f["rel_path"], msg)
+            return self._fail(job, "Weryfikacja nieudana: " + msg, verify_status="failed", verify_error=msg,
+                              verified_at=now, out_size=out_size)
+        try:
+            os.replace(part, final)
+            os.utime(final, (now, os.stat(f["path"]).st_mtime))  # data jak w oryginale
+        except OSError as exc:
+            remove_quietly(part)
+            return self._fail(job, f"Nie udało się zapisać wyniku: {exc}")
+        total_wall = time.time() - started
+        self.db.update_job(job["id"], status="done", finished_at=time.time(), progress=1.0, out_size=out_size,
+                           speed=media_duration / total_wall if total_wall > 0 else None, fps=fps,
+                           verify_status="passed", verified_at=now)
+        log.info("Gotowe: %s → %s (%.1f MB)", f["rel_path"], final, out_size / 1e6)
+
+    def _update_progress(self, block: dict[str, str], media_duration: float,
+                         base: float = 0.0, span: float = 1.0) -> None:
         out_us = block.get("out_time_us") or block.get("out_time_ms")
         try:
             out_time = max(0.0, int(out_us) / 1_000_000) if out_us and out_us != "N/A" else None
@@ -385,19 +549,23 @@ class EncodeQueue:
             if not cur:
                 return
             if out_time is not None and media_duration > 0:
-                cur["progress"] = min(1.0, out_time / media_duration)
+                cur["progress"] = min(1.0, base + span * min(1.0, out_time / media_duration))
             if speed and speed > 0:
                 cur["speed"] = speed
             if fps:
                 cur["fps"] = fps
-            if size:
-                cur["out_size"] = size
-            p = cur["progress"]
-            if cur["speed"] and out_time is not None:
-                cur["eta"] = max(0.0, (media_duration - out_time) / cur["speed"])
-            # Na początku muxer buforuje dane, więc rzetelny szacunek jest możliwy dopiero później.
-            if p and p > 0.1 and cur["out_size"] > 2_000_000:
-                cur["est_final"] = int(cur["out_size"] / p)
+            if cur.get("phase") == "encode":
+                if size:
+                    cur["out_size"] = size
+                if cur["speed"] and out_time is not None:
+                    cur["eta"] = max(0.0, (media_duration - out_time) / cur["speed"])
+                p = cur["progress"]
+                # Na początku muxer buforuje dane, więc rzetelny szacunek jest możliwy dopiero później.
+                if p and p > 0.1 and cur["out_size"] > 2_000_000:
+                    cur["est_final"] = int(cur["out_size"] / p)
+            elif cur["speed"] and out_time is not None:
+                remaining = (1.0 - cur["progress"]) * (cur["media_duration"] or 0)
+                cur["eta"] = max(0.0, remaining / cur["speed"])
 
     def _extract_original_fragment(self, ffmpeg: str, f: dict, sample_range: tuple[float, float] | None) -> None:
         """Ten sam fragment oryginału (bez kodowania) – do porównania jakości z próbką."""
@@ -410,4 +578,3 @@ class EncodeQueue:
                  "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-f", "matroska", str(out)], timeout=300)
         except (OSError, subprocess.SubprocessError):
             remove_quietly(out)
-

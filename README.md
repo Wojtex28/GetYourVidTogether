@@ -7,7 +7,7 @@ Działa w całości na Twoim komputerze: mały serwer w Pythonie + panel w przeg
 (`http://127.0.0.1:8765`). Nic nie jest wysyłane do internetu.
 
 > **Oryginały nigdy nie są modyfikowane ani usuwane.** Skan i diagnostyka tylko czytają pliki,
-> a kodowanie zapisuje wyniki do osobnego folderu `_gyvt_staging` wewnątrz skanowanego folderu.
+> a wyniki kompresji trafiają do osobnego folderu docelowego (domyślnie obok, np. `F:\Plays2023 (skompresowane)`).
 
 ## Instalacja (raz)
 
@@ -50,23 +50,30 @@ Powrót do starszej wersji: `git log --oneline` pokaże listę zmian, `git check
 - `config.local.toml` – **Twoje** zmiany; skopiuj `config.local.example.toml` i wpisz tylko to, co chcesz zmienić,
 - `data/` – baza wyników (`gyvt.sqlite3`), log (`gyvt.log`) i ostatnia diagnostyka.
 
-## Kodowanie (v0.2)
+## Kodowanie
 
-1. W **Archiwum** zaznacz pliki i kliknij **Do kolejki** (albo otwórz plik i kliknij **Dodaj do kolejki**).
-2. Nie jesteś pewien jakości? W szczegółach pliku kliknij **Zrób próbkę** – zakoduje 20 s ze środka
+1. W **Archiwum** wybierz zeskanowany folder. Pod listą folderów widać, **gdzie trafią wyniki** –
+   domyślnie folder obok z dopiskiem „(skompresowane)”; możesz go zmienić przyciskiem **Zmień…**.
+2. Zaznacz pliki (filtr po folderze pomaga przy tysiącach klipów) i kliknij **Do kolejki**.
+3. Nie jesteś pewien jakości? W szczegółach pliku kliknij **Zrób próbkę** – zakoduje 20 s ze środka
    nagrania i pozwoli odtworzyć ten sam fragment oryginału i po kompresji.
-3. W zakładce **Kolejka** wybierz enkoder i jakość, potem **Start**.
+4. W zakładce **Kolejka** wybierz enkoder, jakość, format i tryb weryfikacji, potem **Start**.
 
-Wyniki: `<skanowany folder>\_gyvt_staging\…` z tą samą strukturą podfolderów, zawsze jako `.mkv`.
-Plik w trakcie kodowania ma końcówkę `.gyvt-part.mkv` – jeśli widzisz taki plik, nie jest skończony.
-Zamknięcie aplikacji w trakcie kodowania jest bezpieczne: niedokończony plik zostanie usunięty,
-a po ponownym uruchomieniu wróci do kolejki (kliknij Start).
+Każdy plik przechodzi: **kodowanie → weryfikacja → nadanie właściwej nazwy**. W trakcie plik nazywa się
+`klip.gyvt-part.mp4`; jeśli weryfikacja się nie uda, plik roboczy jest kasowany, a zadanie dostaje status
+błędu z powodem. Zamknięcie aplikacji w trakcie jest bezpieczne – plik wróci do kolejki (kliknij Start).
 
 | Jakość | AV1 CRF/CQ (1080p / 1440p / 4K) | Do czego |
 |---|---|---|
 | Archiwalna | 26 / 28 / 30 | Gdy liczy się każdy detal |
 | Zbalansowana | 29 / 31 / 33 | Domyślna – bez widocznych różnic przy normalnym oglądaniu |
 | Oszczędna | 33 / 35 / 37 | Gdy liczy się miejsce |
+
+**Format pliku:** domyślnie MP4. Gdy plik ma ścieżki, których MP4 nie pomieści (audio PCM, napisy-obrazki,
+załączniki), zostanie zapisany jako MKV – powód widać w szczegółach zadania.
+
+**Weryfikacja:** pełna dekoduje cały plik (zalecana), szybka – trzy 10-sekundowe fragmenty.
+W obu przypadkach sprawdzana jest też długość i komplet ścieżek audio/napisów.
 
 Enkodery AMD (AMF) i Intel (QSV) kodują w trybie docelowego bitrate (wyliczonego z tej samej tabeli
 co szacunki), bo ich skale jakości różnią się między sterownikami.
@@ -90,10 +97,13 @@ To szacunek – dokładne liczby da próbne kodowanie fragmentu (planowane).
 
 ## Plan
 
-- ~~**v0.2** – kolejka i kodowanie do `_gyvt_staging`, próbki~~ ✔
-- **v0.3** – weryfikacja: czas trwania, liczba ścieżek, pełne zdekodowanie bez błędów, opcjonalnie VMAF.
-- **v0.4** – „Ready to go”: złożenie kompletnego archiwum w katalogu obok (skompresowane + oryginały plików,
-  których nie warto ruszać), z zachowaniem struktury folderów i dat. Oryginały zostają nietknięte.
+- ~~**v0.2** – kolejka i kodowanie, próbki~~ ✔
+- ~~**v0.3** – weryfikacja, folder docelowy, MP4~~ ✔
+- **v0.4** – „Ready to go” + przebudowa UX: dokończenie archiwum w folderze docelowym (oryginały plików,
+  których nie warto kompresować, przeniesienie wyników z v0.2), drzewo folderów z sumami, wyraźny podgląd
+  „skąd → dokąd”. Oryginały zostają nietknięte.
+- Później: dwa kodowania naraz (RTX 40 ma dwa enkodery NVENC), kalibracja szacunków z prawdziwych wyników,
+  harmonogram / uśpienie po zakończeniu, VMAF.
 
 ## Dla dewelopera
 
@@ -104,8 +114,9 @@ gyvt/
   scanner.py      skan folderu w tle
   analyzer.py     heurystyka rekomendacji
   diagnostics.py  testy enkoderów
-  encoding.py     budowanie komendy ffmpeg (ścieżki, jakość, enkodery, kolor)
-  encode_queue.py kolejka kodowania i próbki (worker w tle)
+  encoding.py     komenda ffmpeg (ścieżki, jakość, enkodery, kolor), MP4/MKV, folder docelowy
+  encode_queue.py kolejka: kodowanie → weryfikacja → nazwa, próbki (worker w tle)
+  verify.py       sprawdzanie wyniku (długość, ścieżki, dekodowanie)
   ffmpeg.py       uruchamianie ffmpeg/ffprobe, parsowanie wyników
   db.py           SQLite + migracje schematu
   static/         panel: index.html, app.js, style.css, Alpine.js (bez budowania)

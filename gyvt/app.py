@@ -19,7 +19,7 @@ from .config import DATA_DIR, load_config
 from .db import Database
 from .diagnostics import Diagnostics
 from .encode_queue import EncodeQueue
-from .encoding import STAGING_DIR_NAME
+from .encoding import STAGING_DIR_NAME, default_output_dir, is_inside, resolve_output_dir, same_file
 from .scanner import Scanner
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -55,6 +55,12 @@ class SettingsRequest(BaseModel):
     encoder: str | None = None
     quality: str | None = None
     low_priority: bool | None = None
+    container: str | None = None
+    verify_mode: str | None = None
+
+
+class OutputRequest(BaseModel):
+    path: str | None = None  # puste = domyślny folder obok
 
 
 # ------------------------------------------------------------------ general
@@ -89,20 +95,15 @@ def pick_folder(initial: str = ""):
     return {"path": res.stdout.strip() or None}
 
 
-def _inside(path: str, base: str) -> bool:
-    p, b = os.path.normcase(os.path.normpath(path)), os.path.normcase(os.path.normpath(base))
-    try:
-        return os.path.commonpath([p, b]) == b
-    except ValueError:  # różne dyski na Windows
-        return False
-
-
 def _allowed_path(path: str) -> bool:
-    """Otwierać pozwalamy tylko to, co aplikacja zna: próbki i zawartość zeskanowanych folderów
-    (razem z ich _gyvt_staging) – nie dowolne ścieżki podesłane z zewnątrz."""
-    if _inside(path, str(SAMPLES_DIR)):
+    """Otwierać pozwalamy tylko to, co aplikacja zna: próbki, zeskanowane foldery i ich foldery
+    docelowe – nie dowolne ścieżki podesłane z zewnątrz."""
+    if is_inside(path, SAMPLES_DIR):
         return True
-    return any(_inside(path, r["path"]) for r in db.list_roots())
+    for r in db.list_roots():
+        if is_inside(path, r["path"]) or is_inside(path, resolve_output_dir(r["path"], r.get("output_dir"))):
+            return True
+    return False
 
 
 @app.post("/api/open-file")
@@ -141,9 +142,33 @@ def open_folder(path: str):
 def roots():
     out = []
     for r in db.list_roots():
-        staging = os.path.join(r["path"], STAGING_DIR_NAME)
-        out.append({**r, "staging": staging, "staging_exists": os.path.isdir(staging)})
+        output = resolve_output_dir(r["path"], r.get("output_dir"))
+        legacy = os.path.join(r["path"], STAGING_DIR_NAME)
+        out.append({**r, "output": output, "output_is_default": not r.get("output_dir"),
+                    "output_exists": os.path.isdir(output),
+                    "legacy_staging": legacy if os.path.isdir(legacy) else None})
     return out
+
+
+@app.put("/api/roots/{root_id}/output")
+def set_output(root_id: int, req: OutputRequest):
+    """Ustawia folder docelowy dla zeskanowanego folderu. Nie może być nim sam folder z oryginałami."""
+    root = db.get_root(root_id)
+    if not root:
+        raise HTTPException(404, "Nie ma takiego folderu")
+    path = (req.path or "").strip().strip('"')
+    if not path:
+        db.set_root_output(root_id, None)
+        return {"output": default_output_dir(root["path"])}
+    path = os.path.normpath(path)
+    if not os.path.isabs(path):
+        raise HTTPException(400, "Podaj pełną ścieżkę, np. D:\\Archiwum")
+    if same_file(path, root["path"]):
+        raise HTTPException(400, "Folder docelowy nie może być folderem z oryginałami")
+    if is_inside(root["path"], path):
+        raise HTTPException(400, "Folder docelowy nie może zawierać folderu z oryginałami")
+    db.set_root_output(root_id, path)
+    return {"output": path}
 
 
 @app.delete("/api/roots/{root_id}")
@@ -156,7 +181,10 @@ def forget_root(root_id: int):
 
 
 @app.get("/api/files")
-def files(root_id: int | None = None):
+def files(root_id: int | None = None, ids: str | None = None):
+    if ids is not None:
+        id_list = [int(x) for x in ids.split(",") if x.strip().isdigit()]
+        return db.list_files(file_ids=id_list) if id_list else []
     return db.list_files(root_id)
 
 
@@ -229,16 +257,28 @@ def scan_cancel():
 
 # ------------------------------------------------------------------ queue
 @app.get("/api/queue")
-def queue_status():
-    return {**encode_queue.status(), "jobs": db.list_jobs()}
+def queue_status(since: float | None = None):
+    out = {**encode_queue.status(), **db.list_jobs()}
+    if since is not None:
+        out["changed_files"] = encode_queue.changes_since(since)
+    return out
 
 
 @app.post("/api/queue/add")
 def queue_add(req: QueueAddRequest):
-    if req.kind not in ("encode", "sample"):
+    if req.kind not in ("encode", "sample", "verify"):
         raise HTTPException(400, "Nieznany rodzaj zadania")
     res = db.add_jobs(req.file_ids, req.kind, req.force)
-    encode_queue.notify_added()
+    encode_queue.notify_added(req.file_ids)
+    return res
+
+
+@app.post("/api/queue/verify-unverified")
+def queue_verify_unverified(root_id: int | None = None):
+    """Dodaje weryfikację dla wszystkich plików zakodowanych bez niej (np. w v0.2)."""
+    ids = db.unverified_file_ids(root_id)
+    res = db.add_jobs(ids, "verify")
+    encode_queue.notify_added(ids)
     return res
 
 
@@ -292,9 +332,9 @@ def put_settings(req: SettingsRequest):
 
 @app.get("/api/samples/{file_id}")
 def sample_files(file_id: int):
-    enc = SAMPLES_DIR / f"sample_{file_id}.mkv"
+    enc = next((p for p in SAMPLES_DIR.glob(f"sample_{file_id}.*") if ".gyvt-part" not in p.name), None)
     orig = SAMPLES_DIR / f"sample_{file_id}_oryginal.mkv"
-    return {"encoded": str(enc) if enc.exists() else None, "original": str(orig) if orig.exists() else None}
+    return {"encoded": str(enc) if enc else None, "original": str(orig) if orig.exists() else None}
 
 
 # ------------------------------------------------------------------ diagnostics
