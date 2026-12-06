@@ -52,9 +52,9 @@ Powrót do starszej wersji: `git log --oneline` pokaże listę zmian, `git check
 
 ## Kodowanie
 
-1. W **Archiwum** wybierz zeskanowany folder. Pod listą folderów widać, **gdzie trafią wyniki** –
+1. W **Nagraniach** wybierz zeskanowany folder. Pod listą folderów widać, **gdzie trafią wyniki** –
    domyślnie folder obok z dopiskiem „(skompresowane)”; możesz go zmienić przyciskiem **Zmień…**.
-2. Zaznacz pliki (filtr po folderze pomaga przy tysiącach klipów) i kliknij **Do kolejki**.
+2. Wybierz folder w drzewie po lewej, zaznacz pliki i kliknij **Do kolejki kompresji** na pasku na dole.
 3. Nie jesteś pewien jakości? W szczegółach pliku kliknij **Zrób próbkę** – zakoduje 20 s ze środka
    nagrania i pozwoli odtworzyć ten sam fragment oryginału i po kompresji.
 4. W zakładce **Kolejka** wybierz enkoder, jakość, format i tryb weryfikacji, potem **Start**.
@@ -78,6 +78,18 @@ W obu przypadkach sprawdzana jest też długość i komplet ścieżek audio/napi
 Enkodery AMD (AMF) i Intel (QSV) kodują w trybie docelowego bitrate (wyliczonego z tej samej tabeli
 co szacunki), bo ich skale jakości różnią się między sterownikami.
 
+## Kompletne archiwum (v0.4)
+
+Zakładka **Archiwum docelowe** pokazuje, ile nagrań jest już w folderze docelowym i czego jeszcze brakuje.
+Przycisk **Dokończ archiwum** dodaje do kolejki:
+
+- kopie bez zmian plików, których nie warto kompresować (i nieczytelnych) – żeby archiwum było kompletne,
+- przeniesienie wyników z `_gyvt_staging` (zakodowanych w v0.2),
+- weryfikację wyników, które jej jeszcze nie przeszły.
+
+Gdy wszystko jest gotowe, pojawia się „Archiwum kompletne”. Raport „oryginał → plik w archiwum” można pobrać
+albo zapisać w folderze docelowym. **Oryginały usuwasz sam** – aplikacja nigdy tego nie robi.
+
 ## Co robi v0.1
 
 - **Skan folderu** (także dysku sieciowego / NAS): znajduje nagrania (`.mkv`, `.mp4`, `.mov`, `.avi`, …),
@@ -99,9 +111,7 @@ To szacunek – dokładne liczby da próbne kodowanie fragmentu (planowane).
 
 - ~~**v0.2** – kolejka i kodowanie, próbki~~ ✔
 - ~~**v0.3** – weryfikacja, folder docelowy, MP4~~ ✔
-- **v0.4** – „Ready to go” + przebudowa UX: dokończenie archiwum w folderze docelowym (oryginały plików,
-  których nie warto kompresować, przeniesienie wyników z v0.2), drzewo folderów z sumami, wyraźny podgląd
-  „skąd → dokąd”. Oryginały zostają nietknięte.
+- ~~**v0.4** – kompletne archiwum, drzewo folderów, skąd → dokąd~~ ✔
 - Później: dwa kodowania naraz (RTX 40 ma dwa enkodery NVENC), kalibracja szacunków z prawdziwych wyników,
   harmonogram / uśpienie po zakończeniu, VMAF.
 
@@ -117,6 +127,7 @@ gyvt/
   encoding.py     komenda ffmpeg (ścieżki, jakość, enkodery, kolor), MP4/MKV, folder docelowy
   encode_queue.py kolejka: kodowanie → weryfikacja → nazwa, próbki (worker w tle)
   verify.py       sprawdzanie wyniku (długość, ścieżki, dekodowanie)
+  archive.py      stan każdego nagrania względem folderu docelowego, raport
   ffmpeg.py       uruchamianie ffmpeg/ffprobe, parsowanie wyników
   db.py           SQLite + migracje schematu
   static/         panel: index.html, app.js, style.css, Alpine.js (bez budowania)

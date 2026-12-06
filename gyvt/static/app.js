@@ -53,6 +53,14 @@ function gyvt() {
     settingsForm: { encoder: "auto", quality: "balanced", low_priority: true, container: "mp4", verify_mode: "full" },
     _since: null,
     folder: "",
+    treeNodes: [],
+    treeAll: { count: 0, ready: 0 },
+    _treeMap: new Map(),
+    expanded: {},
+    openPlan: null,
+    arch: null,
+    includePending: false,
+    _archTimer: null,
 
     filters: [
       { key: "all", label: "Wszystkie" },
@@ -80,6 +88,7 @@ function gyvt() {
     },
 
     async init() {
+      this.$watch("files", () => this.rebuildTree());
       try {
         this.meta = await api("GET", "/api/info");
         this.diag = await api("GET", "/api/diagnostics");
@@ -130,6 +139,8 @@ function gyvt() {
 
     async selectRoot(r) {
       this.folder = "";
+      this.arch = null;
+      this.expanded = {};
       this.rootId = r.id;
       this.pathInput = r.path;
       this.openId = null;
@@ -188,22 +199,60 @@ function gyvt() {
 
     // ---------------------------------------------------------------- lista
     byRec(rec) { return this.files.filter((f) => f.recommendation === rec); },
-    topFolder(f) {
-      const p = f.rel_path.replace(/\\/g, "/");
-      const i = p.indexOf("/");
-      return i > 0 ? p.slice(0, i) : "";
+    relOf(f) { return f.rel_path.replace(/\\/g, "/"); },
+    isReady(f) {
+      return (f.job_status === "done" && f.verify_status === "passed") ||
+             (f.archive_kind === "copy" && f.archive_status === "done");
     },
-    folders() {
-      const map = new Map();
+    pct(a, b) { return b ? Math.min(100, (a / b) * 100) : 0; },
+
+    // Drzewo folderów: liczone raz przy każdej zmianie listy plików (nie przy każdym rysowaniu).
+    rebuildTree() {
+      const nodes = new Map();
+      const all = { count: 0, ready: 0 };
       for (const f of this.files) {
-        const k = this.topFolder(f);
-        const d = map.get(k) || { name: k, count: 0, size: 0 };
-        d.count++; d.size += f.size || 0;
-        map.set(k, d);
+        const ready = this.isReady(f);
+        all.count++; if (ready) all.ready++;
+        const parts = this.relOf(f).split("/");
+        parts.pop();
+        let path = "";
+        for (let i = 0; i < parts.length; i++) {
+          const parent = path || null;
+          path = path ? path + "/" + parts[i] : parts[i];
+          let n = nodes.get(path);
+          if (!n) {
+            n = { path, name: parts[i], depth: i, parent, count: 0, size: 0, ready: 0, children: 0 };
+            nodes.set(path, n);
+            if (parent && nodes.get(parent)) nodes.get(parent).children++;
+          }
+          n.count++; n.size += f.size || 0; if (ready) n.ready++;
+        }
       }
-      return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, "pl"));
+      this._treeMap = nodes;
+      this.treeNodes = [...nodes.values()].sort((a, b) => a.path.localeCompare(b.path, "pl"));
+      this.treeAll = all;
     },
-    scoped() { return this.folder === "" ? this.files : this.files.filter((f) => this.topFolder(f) === this.folder); },
+    treeRows() {
+      return this.treeNodes.filter((n) => {
+        let p = n.parent;
+        while (p) {
+          if (!this.expanded[p]) return false;
+          p = (this._treeMap.get(p) || {}).parent;
+        }
+        return true;
+      });
+    },
+    toggleNode(path) { this.expanded = { ...this.expanded, [path]: !this.expanded[path] }; },
+    setFolder(path) {
+      this.folder = path;
+      this.limit = 300;
+      if (path && (this._treeMap.get(path) || {}).children) this.expanded = { ...this.expanded, [path]: true };
+    },
+    scoped() {
+      if (this.folder === "") return this.files;
+      const prefix = this.folder + "/";
+      return this.files.filter((f) => this.relOf(f).startsWith(prefix));
+    },
     scopedRec(rec) { return this.scoped().filter((f) => f.recommendation === rec); },
     selected() { return this.files.filter((f) => f.selected); },
     sum(list, key) { return list.reduce((a, f) => a + (f[key] || 0), 0); },
@@ -248,7 +297,15 @@ function gyvt() {
 
     selectVisible(value) { this.setSelected(this.visible(), value); },
 
-    toggleOpen(f) { this.openId = this.openId === f.id ? null : f.id; },
+    toggleOpen(f) {
+      this.openId = this.openId === f.id ? null : f.id;
+      this.openPlan = null;
+      if (this.openId) this.loadPlan(f.id);
+    },
+    async loadPlan(id) {
+      try { const p = await api("GET", `/api/files/${id}/plan`); if (this.openId === id) this.openPlan = p; }
+      catch (_) { /* szczegóły bez planu */ }
+    },
     openFile() { return this.files.find((f) => f.id === this.openId) || null; },
 
     async openInExplorer(path) {
@@ -279,7 +336,81 @@ function gyvt() {
         const fresh = await api("GET", "/api/files?ids=" + changed.join(","));
         const byId = new Map(fresh.map((f) => [f.id, f]));
         this.files = this.files.map((f) => byId.get(f.id) || f);
+        if (this.openId && byId.has(this.openId)) this.loadPlan(this.openId);
       }
+      if ((changed === null || (changed && changed.length)) && this.tab === "archive") {
+        clearTimeout(this._archTimer);
+        this._archTimer = setTimeout(() => this.loadArchive(), 1500);
+      }
+    },
+
+    // ---------------------------------------------------------------- archiwum docelowe
+    async openArchive() {
+      this.tab = "archive";
+      await this.loadArchive();
+    },
+    async loadArchive() {
+      if (!this.rootId) return;
+      try { this.arch = await api("GET", "/api/archive/" + this.rootId); }
+      catch (e) { this.notify(e.message, "bad"); }
+    },
+    archIds(state) {
+      if (!this.arch) return [];
+      return Object.entries(this.arch.per_file).filter(([, st]) => st === state).map(([id]) => Number(id));
+    },
+    archCount(state) {
+      const st = this.arch && this.arch.states.find((s) => s.key === state);
+      return st ? st.count : 0;
+    },
+    completeWork() {
+      return this.archCount("to_copy") + this.archCount("to_move") + this.archCount("needs_verify") +
+        (this.includePending ? this.archCount("pending") : 0);
+    },
+    completeSummary() {
+      if (!this.arch) return "";
+      const parts = [];
+      const copy = this.archCount("to_copy") + (this.includePending ? this.archCount("pending") : 0);
+      if (copy) parts.push(`${copy} kopii bez zmian`);
+      if (this.archCount("to_move")) parts.push(`${this.archCount("to_move")} przeniesień z _gyvt_staging`);
+      if (this.archCount("needs_verify")) parts.push(`${this.archCount("needs_verify")} weryfikacji (po nich – przeniesienie)`);
+      if (parts.length) return "Do kolejki trafi: " + parts.join(", ") + ".";
+      if (this.arch.complete) return "Archiwum jest kompletne – nie ma nic do zrobienia.";
+      if (this.archCount("pending") || this.archCount("in_progress"))
+        return "Reszta nagrań czeka na kompresję albo jest w trakcie – archiwum dokończy się samo, gdy kolejka je przetworzy.";
+      return "Nic do zrobienia automatycznie – sprawdź pozycje oznaczone „!” powyżej.";
+    },
+    async completeArchive() {
+      try {
+        const r = await api("POST", `/api/archive/${this.rootId}/complete`, { include_pending: this.includePending });
+        const added = r.copy + r.move + r.verify;
+        if (added && !this.queue.running) await api("POST", "/api/queue/start");
+        await this.pollQueue();
+        await this.loadArchive();
+        this.notify(added ? `Dodano do kolejki: ${r.copy} kopii, ${r.move} przeniesień, ${r.verify} weryfikacji. Kolejka działa.`
+                          : "Nie było nic do dodania.");
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+    async enqueueState(state, kind, force = false) {
+      const ids = new Set(this.archIds(state));
+      await this.enqueue(this.files.filter((f) => ids.has(f.id)), kind, force);
+      await this.loadArchive();
+    },
+    async writeReport() {
+      try {
+        const r = await api("POST", `/api/archive/${this.rootId}/write-report`);
+        this.notify("Zapisano raport: " + r.path);
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+    stateIcon(st) {
+      return { done: "✓", progress: "⧗", todo: "→", attention: "!", pending: "…" }[st.group] || "";
+    },
+    currentTag() {
+      const c = this.queue.current;
+      if (!c) return "";
+      if (c.kind === "sample") return "PRÓBKA";
+      if (c.kind === "copy") return "KOPIOWANIE";
+      if (c.kind === "move") return "PRZENOSZENIE";
+      return c.phase === "verify" ? "WERYFIKACJA" : "KODOWANIE";
     },
 
     async verifyUnverified() {
@@ -413,6 +544,8 @@ function gyvt() {
       if (j.status === "done") {
         if (j.kind === "sample") return "Gotowa";
         if (j.kind === "verify") return "Zweryfikowany ✓";
+        if (j.kind === "copy") return "Skopiowany ✓";
+        if (j.kind === "move") return "Przeniesiony ✓";
         return j.verify_status === "passed" ? "Gotowy ✓" : (j.verify_status === "failed" ? "Weryfikacja ✗" : "Do weryfikacji");
       }
       return JOB_LABELS[j.status] || j.status;
@@ -424,6 +557,7 @@ function gyvt() {
     },
     jobSaving(j) {
       if (j.status !== "done" || !j.source_size) return null;
+      if (j.kind === "copy") return null;
       if (j.kind === "encode" && j.out_size) return 1 - j.out_size / j.source_size;
       if (j.kind === "sample" && j.sample_est_size) return 1 - j.sample_est_size / j.source_size;
       return null;

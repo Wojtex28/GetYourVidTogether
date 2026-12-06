@@ -17,9 +17,12 @@
     <span class="ver" x-text="'v' + (meta.version || '')"></span>
   </div>
   <nav class="tabs">
-    <button :class="{active: tab === 'library'}" @click="tab = 'library'">Archiwum</button>
+    <button :class="{active: tab === 'library'}" @click="tab = 'library'">Nagrania</button>
     <button :class="{active: tab === 'queue'}" @click="tab = 'queue'; pollQueue()">Kolejka
       <span class="badge" x-show="queueActiveCount() > 0" :class="{live: queue.current}" x-text="queueActiveCount()"></span>
+    </button>
+    <button :class="{active: tab === 'archive'}" @click="openArchive()">Archiwum docelowe
+      <span class="badge ok" x-show="arch && arch.complete">✓</span>
     </button>
     <button :class="{active: tab === 'diag'}" @click="openDiag()">Diagnostyka
       <span class="dot" :class="ffmpegOk ? 'ok' : 'bad'"></span>
@@ -41,7 +44,7 @@
     <div class="toast" :class="toast.kind" x-text="toast.text" @click="toast = null"></div>
   </template>
 
-  <!-- ===================================================== ARCHIWUM -->
+  <!-- ===================================================== NAGRANIA (źródło) -->
   <section x-show="tab === 'library'">
     <div class="card">
       <h2>Folder z nagraniami</h2>
@@ -110,21 +113,50 @@
     </template>
 
     <template x-if="rootId && files.length">
-      <div>
+      <div class="lib-layout">
+        <!-- drzewo folderów -->
+        <aside class="tree">
+          <div class="tree-head">
+            <span>Foldery</span>
+            <span class="muted small" title="Zielony pasek: gotowe w archiwum docelowym">postęp</span>
+          </div>
+          <button class="tree-item" :class="{active: folder === ''}" @click="setFolder('')">
+            <span class="t-name">Wszystkie</span>
+            <span class="t-meta" x-text="files.length + ' · ' + fmtBytes(sum(files, 'size'))"></span>
+            <span class="t-bar"><span :style="'width:' + pct(treeAll.ready, treeAll.count) + '%'"></span></span>
+          </button>
+          <template x-for="n in treeRows()" :key="n.path">
+            <button class="tree-item" :class="{active: folder === n.path}" @click="setFolder(n.path)"
+                    :style="'padding-left:' + (10 + n.depth * 16) + 'px'" :title="n.path">
+              <span class="t-name">
+                <span class="t-toggle" x-show="n.children" @click.stop="toggleNode(n.path)" x-text="expanded[n.path] ? '▾' : '▸'"></span>
+                <span x-text="n.name"></span>
+              </span>
+              <span class="t-meta" x-text="n.count + ' · ' + fmtBytes(n.size)"></span>
+              <span class="t-bar" :title="n.ready + ' z ' + n.count + ' gotowych'"><span :style="'width:' + pct(n.ready, n.count) + '%'"></span></span>
+            </button>
+          </template>
+        </aside>
+
+        <div class="lib-main">
         <!-- podsumowanie -->
+        <div class="crumb" x-show="folder">
+          <span class="muted">Folder:</span> <strong x-text="folder"></strong>
+          <button class="btn small ghost-plain" @click="setFolder('')">× pokaż wszystko</button>
+        </div>
         <div class="stats">
           <div class="stat">
-            <div class="label">Nagrania</div>
-            <div class="value" x-text="files.length"></div>
-            <div class="sub" x-text="fmtBytes(sum(files, 'size')) + ' łącznie'"></div>
+            <div class="label" x-text="folder ? 'Nagrania w folderze' : 'Nagrania'"></div>
+            <div class="value" x-text="scoped().length"></div>
+            <div class="sub" x-text="fmtBytes(sum(scoped(), 'size')) + ' · gotowe w archiwum: ' + scoped().filter(f => isReady(f)).length"></div>
           </div>
           <div class="stat">
             <div class="label">Rekomendowane do kompresji</div>
-            <div class="value" x-text="byRec('compress').length"></div>
-            <div class="sub" x-text="fmtBytes(sum(byRec('compress'), 'size'))"></div>
+            <div class="value" x-text="scopedRec('compress').length"></div>
+            <div class="sub" x-text="fmtBytes(sum(scopedRec('compress'), 'size'))"></div>
           </div>
           <div class="stat">
-            <div class="label">Zaznaczone</div>
+            <div class="label" x-text="folder ? 'Zaznaczone (we wszystkich folderach)' : 'Zaznaczone'"></div>
             <div class="value" x-text="selected().length"></div>
             <div class="sub" x-text="fmtBytes(sum(selected(), 'size')) + ' → ok. ' + fmtBytes(sumEst(selected()))"></div>
           </div>
@@ -145,20 +177,11 @@
               </button>
             </template>
           </div>
-          <select class="folder-select" x-model="folder" @change="limit = 300" x-show="folders().length > 1">
-            <option value="" x-text="'Wszystkie foldery (' + files.length + ')'"></option>
-            <template x-for="d in folders()" :key="d.name">
-              <option :value="d.name" x-text="(d.name || '(pliki w głównym folderze)') + ' – ' + d.count + ' · ' + fmtBytes(d.size)"></option>
-            </template>
-          </select>
           <input class="search" type="search" x-model.debounce.200ms="search" placeholder="Szukaj w nazwach…">
           <div class="spacer"></div>
           <button class="btn small" @click="selectVisible(true)">Zaznacz widoczne</button>
           <button class="btn small" @click="selectVisible(false)">Odznacz widoczne</button>
           <a class="btn small" :href="'/api/files.csv?root_id=' + rootId">Eksport CSV</a>
-          <button class="btn small primary" @click="enqueue(selected(), 'encode')" :disabled="!selected().length">
-            <span x-text="'Do kolejki (' + selected().length + ')'"></span>
-          </button>
         </div>
 
         <!-- tabela -->
@@ -244,6 +267,14 @@
               <button class="btn small" @click="openId = null">Zamknij</button>
             </div>
             <div class="drawer-body">
+              <template x-if="openPlan && openPlan.source === openFile().path">
+                <div class="route">
+                  <div class="route-row"><span class="lbl">Skąd</span><code x-text="openPlan.source"></code></div>
+                  <div class="route-arrow"><span>↓</span> <span x-text="openPlan.action"></span></div>
+                  <div class="route-row"><span class="lbl">Dokąd</span><code x-text="openPlan.target"></code></div>
+                  <div class="route-state"><span class="pill" :class="'st-' + openPlan.state" x-text="openPlan.state_label"></span></div>
+                </div>
+              </template>
               <div class="pill big" :class="openFile().recommendation" x-text="recLabel(openFile().recommendation)"></div>
               <p x-text="openFile().reason"></p>
               <template x-if="openFile().notes.length">
@@ -352,8 +383,24 @@
           Szacunki są orientacyjne: liczone z bitrate i rozdzielczości dla AV1. ✓ = rozmiar z próbnego kodowania,
           ● = rzeczywisty rozmiar po kodowaniu. Wyniki trafiają do folderu docelowego (powyżej) – oryginały nie są ruszane.
         </p>
+        </div><!-- /lib-main -->
       </div>
     </template>
+
+    <!-- pasek zaznaczenia -->
+    <div class="selbar" x-show="tab === 'library' && rootId && selected().length" x-transition.opacity>
+      <div>
+        <strong x-text="selected().length + ' zaznaczonych'"></strong>
+        <span class="muted" x-text="' · ' + fmtBytes(sum(selected(), 'size')) + ' → ok. ' + fmtBytes(sumEst(selected()))"></span>
+        <span class="muted small" x-show="selected().filter(f => isReady(f)).length"
+              x-text="' · w tym ' + selected().filter(f => isReady(f)).length + ' już gotowych (zostaną pominięte)'"></span>
+      </div>
+      <div class="row">
+        <button class="btn small" @click="setSelected(files, false)">Odznacz wszystko</button>
+        <button class="btn small" x-show="selected().length <= 20" @click="enqueue(selected(), 'sample')">Próbki 20 s</button>
+        <button class="btn primary" @click="enqueue(selected(), 'encode')">Do kolejki kompresji →</button>
+      </div>
+    </div>
 
     <template x-if="!scan.running && rootId && !files.length">
       <div class="card empty">W tym folderze nie znaleziono nagrań.</div>
@@ -466,7 +513,7 @@
         <div class="row between">
           <div>
             <span class="tag" :class="{verify: queue.current.phase === 'verify'}"
-                  x-text="queue.current.kind === 'sample' ? 'PRÓBKA' : (queue.current.phase === 'verify' ? 'WERYFIKACJA' : 'KODOWANIE')"></span>
+                  x-text="currentTag()"></span>
             <strong x-text="baseName(queue.current.rel_path)"></strong>
             <span class="muted small" x-text="dirName(queue.current.rel_path)"></span>
           </div>
@@ -474,11 +521,13 @@
         </div>
         <div class="bar"><div :style="'width:' + ((queue.current.progress || 0) * 100) + '%'"></div></div>
         <div class="row small muted current-meta">
-          <span x-text="queue.current.encoder + ' · ' + qualityLabel(queue.current.quality)"></span>
+          <span x-show="queue.current.encoder" x-text="queue.current.encoder + ' · ' + qualityLabel(queue.current.quality)"></span>
+          <span x-show="queue.current.rate" x-text="fmtBytes(queue.current.rate) + '/s'"></span>
           <span x-show="queue.current.fps" x-text="Math.round(queue.current.fps) + ' fps'"></span>
           <span x-show="queue.current.speed" x-text="nf2(queue.current.speed) + '× czasu rzeczywistego'"></span>
           <span x-show="queue.current.eta != null" x-text="'zostało ' + fmtEta(queue.current.eta)"></span>
           <span x-show="queue.current.out_size" x-text="'zapisano ' + fmtBytes(queue.current.out_size)"></span>
+          <span x-show="['copy','move'].includes(queue.current.kind)" class="path" x-text="'→ ' + queue.current.output_path"></span>
           <span x-show="queue.current.est_final" x-text="'szac. wynik ' + fmtBytes(queue.current.est_final) + ' (z ' + fmtBytes(queue.current.source_size) + ')'"></span>
         </div>
       </div>
@@ -510,7 +559,7 @@
                     <div class="fname" x-text="baseName(j.rel_path)"></div>
                     <div class="fdir" x-text="dirName(j.rel_path)"></div>
                   </td>
-                  <td x-text="{sample: 'Próbka', verify: 'Weryfikacja', encode: 'Kodowanie'}[j.kind]"></td>
+                  <td x-text="{sample: 'Próbka', verify: 'Weryfikacja', encode: 'Kodowanie', copy: 'Kopia bez zmian', move: 'Przeniesienie'}[j.kind]"></td>
                   <td>
                     <span class="pill" :class="jobRowClass(j)" x-text="jobStatusLabel(j)"></span>
                     <div class="small bad-text err" x-show="j.error" x-text="j.error"></div>
@@ -545,6 +594,106 @@
         </div>
       </template>
     </div>
+  </section>
+
+  <!-- ===================================================== ARCHIWUM DOCELOWE -->
+  <section x-show="tab === 'archive'">
+    <template x-if="!rootId">
+      <div class="card empty">Najpierw zeskanuj folder z nagraniami w zakładce <strong>Nagrania</strong>.</div>
+    </template>
+    <template x-if="rootId && arch">
+      <div>
+        <div class="card">
+          <div class="row between">
+            <h2>Archiwum docelowe</h2>
+            <select x-show="roots.length > 1" @change="selectRoot(roots.find(r => r.id == $event.target.value)).then(() => loadArchive())">
+              <template x-for="r in roots" :key="r.id"><option :value="r.id" :selected="r.id === rootId" x-text="r.path"></option></template>
+            </select>
+          </div>
+          <div class="route-big">
+            <div class="side">
+              <div class="lbl">Oryginały – nigdy nie są zmieniane</div>
+              <code x-text="arch.root"></code>
+              <div class="muted small" x-text="arch.total + ' nagrań · ' + fmtBytes(arch.source_size)"></div>
+            </div>
+            <div class="arrow">→</div>
+            <div class="side dest">
+              <div class="lbl">Kompletne archiwum</div>
+              <code x-text="arch.output"></code>
+              <div class="muted small" x-text="arch.done + ' gotowych · ' + fmtBytes(arch.archive_size_now) + ' teraz, docelowo ok. ' + fmtBytes(arch.archive_size_projected)"></div>
+              <div class="row">
+                <button class="btn small" x-show="arch.output_exists" @click="openInExplorer(arch.output)">Otwórz</button>
+                <button class="btn small" @click="pickOutput().then(() => loadArchive())">Zmień…</button>
+              </div>
+            </div>
+          </div>
+          <div class="arch-progress">
+            <div class="bar"><div :style="'width:' + pct(arch.done, arch.total) + '%'"></div></div>
+            <div class="row between small">
+              <span x-text="'Gotowe ' + arch.done + ' z ' + arch.total + ' nagrań (' + Math.floor(pct(arch.done, arch.total)) + '%)'"></span>
+              <span class="muted" x-text="'oszczędność docelowo ok. ' + fmtBytes(arch.source_size - arch.archive_size_projected)"></span>
+            </div>
+          </div>
+        </div>
+
+        <template x-if="arch.complete">
+          <div class="banner ok">
+            <strong>Archiwum kompletne.</strong> Wszystkie <span x-text="arch.total"></span> nagrania są w folderze docelowym –
+            skompresowane i zweryfikowane albo skopiowane bez zmian. Oryginały zostały nietknięte; możesz je usunąć samodzielnie,
+            gdy uznasz, że to bezpieczne (np. po zapisaniu raportu i obejrzeniu kilku plików).
+          </div>
+        </template>
+
+        <div class="card">
+          <h3>Stan nagrań</h3>
+          <table class="states">
+            <tbody>
+              <template x-for="st in arch.states.filter(s => s.count)" :key="st.key">
+                <tr :class="'grp-' + st.group">
+                  <td class="icon" x-text="stateIcon(st)"></td>
+                  <td>
+                    <div x-text="st.label"></div>
+                    <div class="small muted examples" x-text="st.examples.join(' · ') + (st.count > st.examples.length ? ' …' : '')"></div>
+                  </td>
+                  <td class="num"><strong x-text="st.count"></strong></td>
+                  <td class="num small muted" x-text="fmtBytes(st.source_size) + ' → ' + fmtBytes(st.output_size)"></td>
+                  <td class="actions">
+                    <template x-if="st.key === 'pending'">
+                      <button class="btn small" @click="enqueueState('pending', 'encode')">Do kolejki kompresji</button>
+                    </template>
+                    <template x-if="['verify_failed','encode_failed','missing'].includes(st.key)">
+                      <button class="btn small" @click="enqueueState(st.key, 'encode', true)">Koduj ponownie</button>
+                    </template>
+                    <template x-if="['in_progress'].includes(st.key)">
+                      <button class="btn small" @click="tab = 'queue'">Kolejka →</button>
+                    </template>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h3>Dokończ archiwum</h3>
+          <p class="small muted" x-text="completeSummary()"></p>
+          <template x-if="archCount('pending')">
+            <label class="check">
+              <input type="checkbox" x-model="includePending">
+              <span x-text="'Skopiuj też ' + archCount('pending') + ' nagrań, które czekają na kompresję – bez zmian, od razu. Gdy później zostaną skompresowane, kopia zostanie zastąpiona.'"></span>
+            </label>
+          </template>
+          <div class="row" style="margin-top: 14px">
+            <button class="btn primary" @click="completeArchive()" :disabled="!completeWork()">Dokończ archiwum</button>
+            <a class="btn" :href="'/api/archive/' + rootId + '/report.csv'">Pobierz raport CSV</a>
+            <button class="btn" @click="writeReport()" :disabled="!arch.output_exists">Zapisz raport w folderze docelowym</button>
+          </div>
+          <p class="small muted" style="margin-top: 10px">
+            Raport to lista „oryginał → plik w archiwum” z rozmiarami i stanem. Aplikacja nigdy nie usuwa oryginałów.
+          </p>
+        </div>
+      </div>
+    </template>
   </section>
 
   <!-- ===================================================== DIAGNOSTYKA -->

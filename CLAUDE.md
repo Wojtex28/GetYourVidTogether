@@ -23,8 +23,10 @@ Moduły: `__main__.py` (start, otwarcie przeglądarki), `app.py` (API + statyczn
 `analyzer.py` (heurystyka bpp → rekomendacja), `diagnostics.py` (próbne kodowanie każdym enkoderem), `ffmpeg.py` (subprocess, parsowanie), `db.py`,
 `encoding.py` (komenda ffmpeg: mapowanie ścieżek, jakość, enkodery, kolor; wybór MP4/MKV; folder docelowy i ścieżki wyników),
 `encode_queue.py` (worker: kodowanie do `*.gyvt-part.<ext>` → weryfikacja → rename; próbki mają pierwszeństwo; zadania `verify` dla starszych wyników; reset po restarcie),
-`verify.py` (sprawdzenie struktury: długość/ścieżki; komendy dekodowania pełne/szybkie).
-- Wyniki: `<folder docelowy>/<podfoldery>/klip.mp4`. Folder docelowy per zeskanowany folder (`roots.output_dir`, NULL = domyślny obok: `<nazwa> (skompresowane)`, dla całego dysku `<dysk>\_gyvt_skompresowane`). Plik pod właściwą nazwą = zweryfikowany. v0.2 pisała do `<folder>/_gyvt_staging` – te wyniki zostają tam do v0.4.
+`verify.py` (sprawdzenie struktury: długość/ścieżki; komendy dekodowania pełne/szybkie),
+`archive.py` (stan pliku względem folderu docelowego: ready/copied/in_progress/to_copy/to_move/needs_verify/verify_failed/encode_failed/missing/pending; plan i raport CSV).
+- Zadania w `jobs.kind`: `encode`, `sample`, `verify`, `copy` (oryginał bez zmian do archiwum), `move` (wynik z `_gyvt_staging` → folder docelowy; tylko z `_gyvt_staging`!).
+- Wyniki: `<folder docelowy>/<podfoldery>/klip.mp4`. Folder docelowy per zeskanowany folder (`roots.output_dir`, NULL = domyślny obok: `<nazwa> (skompresowane)`, dla całego dysku `<dysk>\_gyvt_skompresowane`). Plik pod właściwą nazwą = zweryfikowany. v0.2 pisała do `<folder>/_gyvt_staging` – „Dokończ archiwum” (v0.4) przenosi je do folderu docelowego.
 
 ## Konwencje
 - Procesy potomne zawsze przez `ffmpeg.run()` (ukrywa okno konsoli na Windows, UTF-8). ffmpeg/ffprobe wywołuj listą argumentów, nigdy przez shell.
@@ -41,12 +43,13 @@ Moduły: `__main__.py` (start, otwarcie przeglądarki), `app.py` (API + statyczn
   (tabela `settings`), zadania w tabeli `jobs`, próbki 20 s z porównaniem oryginał/po kompresji, kolumna Status w Archiwum.
   Przetestowane w chmurze tylko na libsvtav1 (brak GPU) – NVENC/AMF/QSV czekają na test u Wojciecha.
 - **v0.3.0 – gotowe**: folder docelowy (zmiana w UI), MP4 domyślnie (fallback MKV gdy ścieżki się nie mieszczą, nazwy ścieżek audio jako handler_name), weryfikacja przed nadaniem nazwy (pełna/szybka) + weryfikacja wyników v0.2, filtr po folderze, stronicowanie listy zadań i odświeżanie tylko zmienionych plików (`/api/queue?since=`, `/api/files?ids=`).
+- **v0.4.0 – gotowe**: zakładka Archiwum docelowe (plan, Dokończ archiwum: copy/move/verify, raport CSV), zakładka Nagrania z drzewem folderów (postęp „gotowe”), pasek zaznaczenia, Skąd → Dokąd w szczegółach (`/api/files/{id}/plan`). Po zakodowaniu pliku, który wcześniej trafił do archiwum jako kopia, kopia jest usuwana (tylko w folderze docelowym).
 - Uwagi Wojciecha do UX: przy 3 tys. plików jedna lista jest ciężka – rozwijać UI w stronę drzewa folderów i wyraźnego „skąd → dokąd”, żeby przy operacjach na plikach się nie pogubić.
 
 ## Plan (uzgodnione założenia)
 - ~~**v0.2 – kodowanie**~~ (zrobione): kolejka zaznaczonych plików → `_gyvt_staging/` (ta sama struktura folderów). Jeden worker, postęp z `-progress pipe:1`, fps/ETA, wznawianie po restarcie, anulowanie. Wybór enkodera (domyślnie polecany z diagnostyki) i jakości. Próbne kodowanie fragmentu (~20 s) dla realnego rozmiaru.
 - ~~**v0.3 – weryfikacja**~~ (zrobione, VMAF jeszcze nie).
-- **v0.4 – „Ready to go” + UX**: dokończenie archiwum w folderze docelowym – **pliki, których nie warto kompresować, kopiowane jako oryginał** (ze strukturą i mtime), przeniesienie zweryfikowanych wyników z `_gyvt_staging` (v0.2); drzewo folderów z sumami i statusami, pasek akcji grupowych, podgląd „skąd → dokąd”. **Oryginały zostają nietknięte** – usuwa je użytkownik sam.
+- ~~**v0.4 – „Ready to go” + UX**~~ (zrobione). **Oryginały zostają nietknięte** – usuwa je użytkownik sam.
 - Dalej: 2 równoległe kodowania (2× NVENC), kalibracja szacunków z prawdziwych wyników/próbek, harmonogram/uśpienie po kolejce, VMAF.
 
 Domyślne ustawienia kodowania (do potwierdzenia testami):

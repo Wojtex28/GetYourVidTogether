@@ -1,5 +1,25 @@
 # Zmiany
 
+## v0.4.0 – 2026-12-06
+
+„Ready to go” – kompletne archiwum – i nowy układ interfejsu.
+
+- Nowa zakładka **Archiwum docelowe**: „oryginały → kompletne archiwum”, pasek postępu (ile nagrań już jest
+  w folderze docelowym), stan każdej grupy nagrań z przykładami i akcjami, szacowany rozmiar archiwum.
+- Przycisk **Dokończ archiwum** dodaje do kolejki wszystko, czego brakuje:
+  - **kopie bez zmian** plików, których nie warto kompresować, i plików nieczytelnych (z datą jak w oryginale),
+  - **przeniesienie** zweryfikowanych wyników z `_gyvt_staging` (v0.2) do folderu docelowego (pusty `_gyvt_staging` znika),
+  - **weryfikację** wyników, które jej jeszcze nie przeszły.
+  Opcjonalnie od razu kopiuje też nagrania czekające na kompresję – po skompresowaniu kopia zostaje zastąpiona.
+- **Raport CSV** „oryginał → plik w archiwum” (do pobrania albo zapisany jako `_gyvt_raport.csv` w folderze docelowym).
+- Zakładka **Nagrania** (dawniej Archiwum): **drzewo folderów** z liczbą plików, rozmiarem i paskiem „gotowe w archiwum”,
+  statystyki dla wybranego folderu, **pasek zaznaczenia** na dole (ile, ile GB → ile po kompresji, ile już gotowych,
+  Do kolejki kompresji / Próbki / Odznacz).
+- Szczegóły pliku pokazują **Skąd → Dokąd**: dokładna ścieżka oryginału i pliku w archiwum oraz stan.
+- Kolejka obsługuje nowe zadania: Kopia bez zmian i Przeniesienie (z postępem w MB/s).
+- Bezpieczeństwo: kopia nigdy nie nadpisuje innego pliku w archiwum; przenosić można wyłącznie wyniki z `_gyvt_staging`;
+  oryginały nadal nie są ruszane.
+
 ## v0.3.0 – 2026-12-06
 
 Weryfikacja, folder docelowy i MP4.

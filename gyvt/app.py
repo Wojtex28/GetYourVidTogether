@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__
+from . import __version__, archive
 from .config import DATA_DIR, load_config
 from .db import Database
 from .diagnostics import Diagnostics
@@ -57,6 +57,10 @@ class SettingsRequest(BaseModel):
     low_priority: bool | None = None
     container: str | None = None
     verify_mode: str | None = None
+
+
+class CompleteRequest(BaseModel):
+    include_pending: bool = False  # pliki jeszcze nieskompresowane: skopiować oryginał zamiast czekać
 
 
 class OutputRequest(BaseModel):
@@ -335,6 +339,69 @@ def sample_files(file_id: int):
     enc = next((p for p in SAMPLES_DIR.glob(f"sample_{file_id}.*") if ".gyvt-part" not in p.name), None)
     orig = SAMPLES_DIR / f"sample_{file_id}_oryginal.mkv"
     return {"encoded": str(enc) if enc else None, "original": str(orig) if orig.exists() else None}
+
+
+# ------------------------------------------------------------------ archive
+def _root_or_404(root_id: int) -> dict:
+    root = db.get_root(root_id)
+    if not root:
+        raise HTTPException(404, "Nie ma takiego folderu")
+    return root
+
+
+@app.get("/api/archive/{root_id}")
+def archive_plan(root_id: int):
+    root = _root_or_404(root_id)
+    return archive.plan(root, db.list_files(root_id))
+
+
+@app.post("/api/archive/{root_id}/complete")
+def archive_complete(root_id: int, req: CompleteRequest):
+    """Dodaje do kolejki wszystko, czego brakuje do kompletnego archiwum."""
+    root = _root_or_404(root_id)
+    p = archive.plan(root, db.list_files(root_id))
+    by_state: dict[str, list[int]] = {}
+    for fid, st in p["per_file"].items():
+        by_state.setdefault(st, []).append(int(fid))
+    copy_ids = by_state.get("to_copy", []) + (by_state.get("pending", []) if req.include_pending else [])
+    res = {
+        "copy": db.add_jobs(copy_ids, "copy")["added"] if copy_ids else 0,
+        "move": db.add_jobs(by_state.get("to_move", []), "move")["added"] if by_state.get("to_move") else 0,
+        "verify": db.add_jobs(by_state.get("needs_verify", []), "verify")["added"] if by_state.get("needs_verify") else 0,
+    }
+    encode_queue.notify_added(copy_ids + by_state.get("to_move", []) + by_state.get("needs_verify", []))
+    return res
+
+
+@app.get("/api/archive/{root_id}/report.csv")
+def archive_report(root_id: int):
+    root = _root_or_404(root_id)
+    data = archive.report_csv(root, db.list_files(root_id))
+    return StreamingResponse(iter([data]), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": 'attachment; filename="raport_archiwum.csv"'})
+
+
+@app.post("/api/archive/{root_id}/write-report")
+def archive_write_report(root_id: int):
+    """Zapisuje raport skąd → dokąd w folderze docelowym – zostaje razem z archiwum."""
+    root = _root_or_404(root_id)
+    out_dir = resolve_output_dir(root["path"], root.get("output_dir"))
+    if not os.path.isdir(out_dir):
+        raise HTTPException(400, "Folder docelowy jeszcze nie istnieje")
+    path = os.path.join(out_dir, "_gyvt_raport.csv")
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(archive.report_csv(root, db.list_files(root_id)))
+    return {"path": path}
+
+
+@app.get("/api/files/{file_id}/plan")
+def file_plan(file_id: int):
+    rows = db.list_files(file_ids=[file_id])
+    if not rows:
+        raise HTTPException(404, "Nie ma takiego pliku")
+    f = rows[0]
+    root = _root_or_404(f["root_id"])
+    return archive.file_target(f, root, db.get_probe(file_id), encode_queue.settings()["container"])
 
 
 # ------------------------------------------------------------------ diagnostics

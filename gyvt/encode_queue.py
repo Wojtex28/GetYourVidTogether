@@ -10,6 +10,8 @@ Nieudana weryfikacja → plik roboczy jest kasowany, zadanie ma status błędu z
 
 - Próbki (20 s ze środka nagrania) mają pierwszeństwo i działają też przy wstrzymanej kolejce.
 - Zadania "verify" sprawdzają wyniki zakodowane wcześniej (np. w v0.2, bez weryfikacji).
+- Zadania "copy" kopiują do folderu docelowego oryginał bez zmian (pliki, których nie warto kompresować),
+  a "move" przenoszą zweryfikowane wyniki z _gyvt_staging (v0.2) – tak powstaje kompletne archiwum.
 - Po restarcie aplikacji przerwane zadanie wraca do kolejki, a kolejka czeka na "Start".
 """
 
@@ -30,8 +32,9 @@ from typing import Any
 from . import analyzer, verify
 from .db import Database
 from .diagnostics import Diagnostics, _explain_error
-from .encoding import (CONTAINERS, QUALITY_PRESETS, SUPPORTED_ENCODERS, build_command, choose_container,
-                       output_path, part_path, remove_quietly, resolve_output_dir, same_file)
+from .encoding import (CONTAINERS, QUALITY_PRESETS, STAGING_DIR_NAME, SUPPORTED_ENCODERS, build_command,
+                       choose_container, is_inside, output_path, part_path, remove_quietly, resolve_output_dir,
+                       same_file)
 from .ffmpeg import ProbeError, find_binaries, popen, probe, run
 
 log = logging.getLogger("gyvt.queue")
@@ -69,7 +72,7 @@ class EncodeQueue:
 
         for job in db.reset_interrupted():
             if job.get("output_path") and job["kind"] != "verify":
-                remove_quietly(part_path(Path(job["output_path"])))
+                remove_quietly(part_path(Path(job["output_path"])))  # kodowanie i kopia piszą do *.gyvt-part
         threading.Thread(target=self._loop, name="encode-queue", daemon=True).start()
 
     # ------------------------------------------------------------------ zmiany dla UI
@@ -147,13 +150,13 @@ class EncodeQueue:
         """Przerywa bieżący plik (wraca na początek kolejki) i wstrzymuje kolejkę."""
         with self._lock:
             self._running = False
-            if self._proc and self._current:
+            if self._current:
                 self._abort = "requeue"
                 self._kill()
 
     def remove_job(self, job_id: int) -> None:
         with self._lock:
-            if self._current and self._current["job_id"] == job_id and self._proc:
+            if self._current and self._current["job_id"] == job_id:
                 self._abort = "cancel"
                 self._kill()
                 return
@@ -265,6 +268,9 @@ class EncodeQueue:
 
     def _run_job(self, job: dict) -> None:
         f = self.db.file_for_work(job["file_id"])
+        if f and job["kind"] in ("copy", "move"):
+            # Kopia bez zmian nie potrzebuje ffmpeg ani danych z ffprobe (działa też dla nieczytelnych plików).
+            return self._archive_transfer(job, f)
         if not f or not f["info"] or not f["probe"]:
             return self._fail(job, "Brak danych o pliku – zeskanuj folder ponownie")
         bins = find_binaries(self.cfg)
@@ -523,7 +529,154 @@ class EncodeQueue:
         self.db.update_job(job["id"], status="done", finished_at=time.time(), progress=1.0, out_size=out_size,
                            speed=media_duration / total_wall if total_wall > 0 else None, fps=fps,
                            verify_status="passed", verified_at=now)
+        self._drop_superseded_copy(f, final, out_dir)
         log.info("Gotowe: %s → %s (%.1f MB)", f["rel_path"], final, out_size / 1e6)
+
+    # ------------------------------------------------------------------ kopie i przeniesienia
+    def _archive_transfer(self, job: dict, f: dict) -> None:
+        out_dir = resolve_output_dir(f["root"], f.get("output_dir"))
+        target_job = None
+        if job["kind"] == "copy":
+            src = Path(f["path"])
+            dest = Path(out_dir) / f["rel_path"]
+        else:
+            target_job = self.db.get_job(job["target_job_id"]) if job.get("target_job_id") else None
+            if not target_job or not target_job.get("output_path"):
+                return self._fail(job, "Brak zweryfikowanego wyniku do przeniesienia")
+            src = Path(target_job["output_path"])
+            # Przenosić wolno wyłącznie nasze własne wyniki z _gyvt_staging – nigdy oryginały.
+            if not is_inside(src, Path(f["root"]) / STAGING_DIR_NAME):
+                return self._fail(job, "Przenosić można tylko pliki z folderu _gyvt_staging")
+            dest = output_path(out_dir, f["root"], f["rel_path"], src.suffix.lstrip(".") or "mp4")
+
+        if not src.exists():
+            return self._fail(job, f"Plik źródłowy nie istnieje: {src}")
+        if same_file(src, dest) or same_file(dest, f["path"]):
+            return self._fail(job, "Cel wskazuje na plik źródłowy – zmień folder docelowy", pause=True)
+        size = src.stat().st_size
+
+        if dest.exists():
+            # Ten sam plik już jest na miejscu (np. po przerwanej operacji) – nic do zrobienia.
+            if dest.stat().st_size == size:
+                if job["kind"] == "move":
+                    remove_quietly(src)
+                    self.db.update_job(target_job["id"], output_path=str(dest))
+                self.db.update_job(job["id"], status="done", finished_at=time.time(), progress=1.0,
+                                   output_path=str(dest), out_size=size)
+                return
+            return self._fail(job, f"W folderze docelowym jest już inny plik o tej nazwie: {dest} – nie nadpisuję")
+
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return self._fail(job, f"Nie mogę utworzyć folderu {dest.parent}: {exc}", pause=True)
+
+        started = time.time()
+        self.db.update_job(job["id"], status="running", started_at=started, output_path=str(dest),
+                           source_path=str(src), media_duration=f.get("duration"), error=None)
+        with self._lock:
+            self._abort = None
+            self._current = self._current_info(job, f, "", "", 0.0, str(dest), phase=job["kind"])
+            self._current["source_size"] = size
+
+        same_disk = False
+        try:
+            same_disk = os.stat(src).st_dev == os.stat(dest.parent).st_dev
+        except OSError:
+            pass
+
+        if job["kind"] == "move" and same_disk:
+            try:
+                os.replace(src, dest)  # ten sam dysk: natychmiastowa zmiana nazwy
+            except OSError as exc:
+                return self._fail(job, f"Nie udało się przenieść: {exc}")
+        else:
+            try:
+                if shutil.disk_usage(dest.parent).free < size + FREE_SPACE_MARGIN:
+                    return self._pause_with(job, "Za mało miejsca na dysku docelowym. Kolejka wstrzymana.")
+            except OSError:
+                pass
+            part = part_path(dest)
+            result = self._copy_with_progress(src, part, size)
+            if result == "aborted":
+                with self._lock:
+                    abort = self._abort or "requeue"
+                return self._handle_abort(job, abort, part)
+            if result is not None:
+                remove_quietly(part)
+                return self._fail(job, result)
+            if part.stat().st_size != size:
+                remove_quietly(part)
+                return self._fail(job, "Kopia ma inny rozmiar niż źródło – usunięta")
+            try:
+                os.utime(part, (time.time(), src.stat().st_mtime))  # data jak w źródle
+                os.replace(part, dest)
+            except OSError as exc:
+                remove_quietly(part)
+                return self._fail(job, f"Nie udało się zapisać kopii: {exc}")
+            if job["kind"] == "move":
+                remove_quietly(src)
+
+        if job["kind"] == "move":
+            self.db.update_job(target_job["id"], output_path=str(dest))
+            self._remove_empty_dirs(src.parent, Path(f["root"]) / STAGING_DIR_NAME)
+        wall = time.time() - started
+        self.db.update_job(job["id"], status="done", finished_at=time.time(), progress=1.0, out_size=size,
+                           speed=(size / wall) if wall > 0 else None)
+
+    def _drop_superseded_copy(self, f: dict, final: Path, out_dir: str) -> None:
+        """Jeśli wcześniej do archiwum trafiła kopia oryginału (np. "skopiuj też nieskompresowane"),
+        a teraz jest zweryfikowany plik po kompresji pod inną nazwą – usuń naszą kopię, żeby nie było duplikatu.
+        Dotyczy wyłącznie kopii w folderze docelowym, nigdy oryginału."""
+        copy_job = self.db.latest_job(f["id"], ("copy",))
+        if not copy_job or copy_job["status"] != "done" or not copy_job.get("output_path"):
+            return
+        copy_path = copy_job["output_path"]
+        if same_file(copy_path, final) or same_file(copy_path, f["path"]) or not is_inside(copy_path, out_dir):
+            self.db.update_job(copy_job["id"], status="cancelled", error="Zastąpiona plikiem po kompresji")
+            return
+        remove_quietly(copy_path)
+        self.db.update_job(copy_job["id"], status="cancelled", error="Zastąpiona plikiem po kompresji")
+
+    def _copy_with_progress(self, src: Path, dest: Path, size: int) -> str | None:
+        """Kopiuje w kawałkach z postępem. Zwraca None (ok), "aborted" albo komunikat błędu."""
+        chunk = 8 * 1024 * 1024
+        done = 0
+        started = time.time()
+        try:
+            with open(src, "rb") as fin, open(dest, "wb") as fout:
+                while True:
+                    with self._lock:
+                        if self._abort:
+                            return "aborted"
+                    buf = fin.read(chunk)
+                    if not buf:
+                        break
+                    fout.write(buf)
+                    done += len(buf)
+                    elapsed = time.time() - started
+                    with self._lock:
+                        if self._current:
+                            rate = done / elapsed if elapsed > 0 else None
+                            self._current.update(progress=done / size if size else 1.0, rate=rate,
+                                                 out_size=done,
+                                                 eta=((size - done) / rate) if rate else None)
+        except OSError as exc:
+            return f"Błąd kopiowania: {exc}"
+        return None
+
+    @staticmethod
+    def _remove_empty_dirs(start: Path, stop_at: Path) -> None:
+        """Po przeniesieniu sprząta puste podfoldery _gyvt_staging (łącznie z nim samym)."""
+        current = start
+        while is_inside(current, stop_at):
+            try:
+                os.rmdir(current)  # usuwa tylko pusty folder
+            except OSError:
+                return
+            if same_file(current, stop_at):
+                return
+            current = current.parent
 
     def _update_progress(self, block: dict[str, str], media_duration: float,
                          base: float = 0.0, span: float = 1.0) -> None:
