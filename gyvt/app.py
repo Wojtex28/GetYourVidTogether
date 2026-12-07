@@ -128,6 +128,7 @@ class SettingsRequest(BaseModel):
 class CompleteRequest(BaseModel):
     include_pending: bool = False  # pliki jeszcze nieskompresowane: skopiować oryginał zamiast czekać
     folder: str = ""  # podfolder udziału (np. "Nagrania z GDD AC130"), puste = cały udział
+    expect_root: str | None = None  # ścieżka udziału widziana w oknie potwierdzenia – zabezpieczenie przed pomyłką
 
 
 class OutputRequest(BaseModel):
@@ -457,6 +458,8 @@ def shares():
         out.append({**r, "files": files, "size": int(st.get("size") or 0), "ready": ready,
                     "queued": int(st.get("queued") or 0), "problems": int(st.get("problems") or 0),
                     "saved": int(st.get("saved") or 0), "output": output,
+                    "to_copy": int(st.get("to_copy") or 0), "pending": int(st.get("pending") or 0),
+                    "to_copy_size": int(st.get("to_copy_size") or 0),
                     "output_exists": os.path.isdir(output), "complete": files > 0 and ready == files,
                     "available": os.path.isdir(r["path"])})
     return out
@@ -474,6 +477,8 @@ def archive_plan(root_id: int, folder: str = ""):
 def archive_complete(root_id: int, req: CompleteRequest):
     """Dodaje do kolejki wszystko, czego brakuje do kompletnego archiwum."""
     root = _root_or_404(root_id)
+    if req.expect_root is not None and not same_file(req.expect_root, root["path"]):
+        raise HTTPException(409, "Udział zmienił się w międzyczasie – otwórz okno „Dokończ archiwum” jeszcze raz")
     p = archive.plan(root, _scoped_files(root_id, req.folder))
     by_state: dict[str, list[int]] = {}
     for fid, st in p["per_file"].items():
@@ -486,6 +491,14 @@ def archive_complete(root_id: int, req: CompleteRequest):
     }
     encode_queue.notify_added(copy_ids + by_state.get("to_move", []) + by_state.get("needs_verify", []))
     return res
+
+
+@app.get("/api/archive/{root_id}/preview")
+def archive_preview(root_id: int):
+    """Co dokładnie zrobi „Dokończ archiwum” dla całego udziału – lista plików do okna potwierdzenia."""
+    root = _root_or_404(root_id)
+    files = db.list_files(root_id)
+    return archive.preview(root, files, encode_queue.settings().get("name_suffix") or "")
 
 
 @app.get("/api/archive/{root_id}/report.csv")

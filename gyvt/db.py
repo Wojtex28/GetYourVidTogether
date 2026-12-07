@@ -511,6 +511,9 @@ class Database:
 
     def share_stats(self) -> dict[int, dict[str, int]]:
         """Szybkie liczniki dla kart udziałów (bez dotykania dysku)."""
+        # plik "bezczynny": nie ma kodowania ani kopii (gotowej, w kolejce, nieudanej)
+        idle = ("COALESCE(j.status, '') NOT IN ('done','queued','running','failed')"
+                " AND COALESCE(c.status, '') NOT IN ('done','queued','running')")
         sql = f"""
             SELECT f.root_id,
                    COUNT(*) AS files,
@@ -522,7 +525,12 @@ class Database:
                    SUM(CASE WHEN j.status = 'failed' OR (j.status = 'done' AND j.verify_status = 'failed')
                             THEN 1 ELSE 0 END) AS problems,
                    COALESCE(SUM(CASE WHEN j.status = 'done' AND j.verify_status = 'passed'
-                                     THEN f.size - j.out_size ELSE 0 END), 0) AS saved
+                                     THEN f.size - j.out_size ELSE 0 END), 0) AS saved,
+                   SUM(CASE WHEN {idle} AND f.recommendation IN ('skip','error') THEN 1 ELSE 0 END) AS to_copy,
+                   COALESCE(SUM(CASE WHEN {idle} AND f.recommendation IN ('skip','error')
+                                     THEN f.size ELSE 0 END), 0) AS to_copy_size,
+                   SUM(CASE WHEN {idle} AND COALESCE(f.recommendation, '') NOT IN ('skip','error')
+                            THEN 1 ELSE 0 END) AS pending
             FROM files f{LIST_JOINS}
             GROUP BY f.root_id"""
         with self._lock:
