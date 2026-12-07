@@ -254,6 +254,16 @@ class EncodeQueue:
         self.mark_changed(job["file_id"])
         self._wake_all()
 
+    def retry_failed(self) -> int:
+        """Ponawia wszystkie nieudane kodowania (ostatnie zadanie każdego pliku)."""
+        with self.db._lock:
+            rows = self.db._conn.execute(
+                """SELECT j.id FROM jobs j WHERE j.kind = 'encode' AND j.status = 'failed'
+                   AND j.id = (SELECT MAX(id) FROM jobs WHERE file_id = j.file_id AND kind = 'encode')""").fetchall()
+        for (job_id,) in rows:
+            self.retry_job(job_id)
+        return len(rows)
+
     def notify_added(self, file_ids: list[int]) -> None:
         self.mark_changed(*file_ids)
         self._wake_all()
@@ -505,16 +515,18 @@ class EncodeQueue:
 
     # ------------------------------------------------------------------ weryfikacja
     def _verify_file(self, bins: Any, path: Path, src_probe: dict, codec: str, mode: str,
-                     low_priority: bool, sample_length: float | None = None) -> tuple[list[str], str | None]:
-        """Zwraca (problemy, przerwanie)."""
+                     low_priority: bool, src_path: str | None = None,
+                     sample_length: float | None = None) -> tuple[list[str], str | None, list[str]]:
+        """Zwraca (problemy, przerwanie, uwagi)."""
+        notes: list[str] = []
         self._set_phase("verify")
         try:
             out_probe = probe(bins.ffprobe, str(path))
         except ProbeError as exc:
-            return [f"Nie da się odczytać wyniku: {exc}"], None
+            return [f"Nie da się odczytać wyniku: {exc}"], None, notes
         problems = verify.check_structure(out_probe, src_probe, codec, sample_length)
         if problems:
-            return problems, None
+            return problems, None, notes
         try:
             duration = float(out_probe["format"]["duration"])
         except (KeyError, TypeError, ValueError):
@@ -522,15 +534,37 @@ class EncodeQueue:
         commands = verify.decode_commands(bins.ffmpeg, str(path), mode, duration)
         total = sum(seconds for _, seconds in commands) or 1.0
         done = 0.0
+        audio_errors: list[str] = []
         for cmd, seconds in commands:
             r = self._run_ffmpeg(cmd, seconds, low_priority, done / total, seconds / total)
             if r.aborted:
-                return [], r.aborted
-            error = verify.summarize_decode_errors(r.lines)
-            if r.returncode != 0 or error:
-                return [error or f"Dekodowanie zakończone kodem {r.returncode}"], None
+                return [], r.aborted, notes
+            audio, other = verify.split_decode_errors(r.lines)
+            if other:
+                return [verify.summarize_decode_errors(other)], None, notes
+            if r.returncode != 0 and not audio:
+                return [f"Dekodowanie zakończone kodem {r.returncode}"], None, notes
+            audio_errors += audio
             done += seconds
-        return [], None
+
+        if audio_errors:
+            # Audio kopiujemy bez zmian – jeśli oryginał ma te same uszkodzone fragmenty dźwięku,
+            # to nie nasza wina i wynik nie jest gorszy od oryginału.
+            if not src_path or not os.path.exists(src_path):
+                return [verify.summarize_decode_errors(audio_errors)], None, notes
+            self._set_phase("verify-source")
+            r = self._run_ffmpeg(verify.source_audio_command(bins.ffmpeg, src_path),
+                                 float(src_probe.get("format", {}).get("duration") or duration or 1), low_priority)
+            if r.aborted:
+                return [], r.aborted, notes
+            src_audio, _ = verify.split_decode_errors(r.lines)
+            src_count = len(src_audio)
+            if src_count == 0 or (mode != "quick" and len(audio_errors) > src_count * 1.5 + 5):
+                msg = verify.summarize_decode_errors(audio_errors)
+                return [f"{msg} – w oryginale tych błędów audio {'nie ma' if not src_count else 'jest mniej'}"], None, notes
+            notes.append(f"Oryginał ma uszkodzone fragmenty dźwięku ({src_count} błędów dekodowania AAC) – "
+                         "audio skopiowane bez zmian, tak samo jak w oryginale. Wideo bez błędów.")
+        return [], None, notes
 
     def _verify_existing(self, job: dict, f: dict, bins: Any) -> None:
         """Weryfikacja wyniku zakodowanego wcześniej (np. w v0.2 bez weryfikacji)."""
@@ -549,8 +583,9 @@ class EncodeQueue:
             self._abort = None
             self._current = self._current_info(job, f, target["encoder"] or "", target.get("quality") or "",
                                                float(f["duration"] or 0), str(out), phase="verify")
-        problems, abort = self._verify_file(bins, out, f["probe"], verify.expected_codec(target["encoder"] or ""),
-                                            settings["verify_mode"], bool(settings["low_priority"]))
+        problems, abort, vnotes = self._verify_file(bins, out, f["probe"], verify.expected_codec(target["encoder"] or ""),
+                                                    settings["verify_mode"], bool(settings["low_priority"]),
+                                                    src_path=f["path"])
         if abort:
             return self._handle_abort(job, abort, None)
         now = time.time()
@@ -558,7 +593,9 @@ class EncodeQueue:
             msg = "; ".join(problems)
             self.db.update_job(target["id"], verify_status="failed", verify_error=msg, verified_at=now)
             return self._fail(job, "Weryfikacja nieudana: " + msg, verify_status="failed")
-        self.db.update_job(target["id"], verify_status="passed", verify_error=None, verified_at=now)
+        target_notes = json.loads(target.get("notes_json") or "[]") + vnotes
+        self.db.update_job(target["id"], verify_status="passed", verify_error=None, verified_at=now,
+                           notes_json=json.dumps(target_notes))
         self.db.update_job(job["id"], status="done", finished_at=now, progress=1.0, verify_status="passed",
                            verified_at=now)
 
@@ -677,8 +714,9 @@ class EncodeQueue:
             return
 
         # --- weryfikacja przed nadaniem właściwej nazwy
-        problems, abort = self._verify_file(bins, part, f["probe"], verify.expected_codec(encoder),
-                                            settings["verify_mode"], low_priority)
+        problems, abort, vnotes = self._verify_file(bins, part, f["probe"], verify.expected_codec(encoder),
+                                                    settings["verify_mode"], low_priority, src_path=f["path"])
+        notes += vnotes
         if abort:
             return self._handle_abort(job, abort, part)
         now = time.time()
@@ -697,7 +735,7 @@ class EncodeQueue:
         total_wall = time.time() - started
         self.db.update_job(job["id"], status="done", finished_at=time.time(), progress=1.0, out_size=out_size,
                            speed=media_duration / total_wall if total_wall > 0 else None, fps=fps,
-                           verify_status="passed", verified_at=now)
+                           verify_status="passed", verified_at=now, notes_json=json.dumps(notes))
         self._drop_superseded_copy(f, final, out_dir)
         self._notify_done()
         log.info("Gotowe: %s → %s (%.1f MB)", f["rel_path"], final, out_size / 1e6)

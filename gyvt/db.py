@@ -119,6 +119,7 @@ LIST_COLUMNS = (
     "f.sample_est_size, f.sample_fps, f.sample_at, f.sample_encoder, f.sample_quality, "
     "j.id AS job_id, j.status AS job_status, j.output_path AS job_output, j.out_size AS job_out_size, "
     "j.error AS job_error, j.verify_status, j.verify_error, j.container AS job_container, "
+    "j.notes_json AS job_notes_json, "
     "s.status AS sample_status, "
     "c.kind AS archive_kind, c.status AS archive_status, c.output_path AS archive_output, c.error AS archive_error"
 )
@@ -238,6 +239,7 @@ class Database:
             d["selected"] = bool(d["selected"])
             d["probe_ok"] = bool(d["probe_ok"])
             d["status"] = d["job_status"] or "scanned"
+            d["job_notes"] = json.loads(d.pop("job_notes_json") or "[]")
             out.append(d)
         return out
 
@@ -506,3 +508,23 @@ class Database:
                 f"SELECT * FROM jobs WHERE file_id=? AND kind IN ({','.join('?' * len(kinds))}) "
                 "ORDER BY id DESC LIMIT 1", (file_id, *kinds)).fetchone()
         return dict(row) if row else None
+
+    def share_stats(self) -> dict[int, dict[str, int]]:
+        """Szybkie liczniki dla kart udziałów (bez dotykania dysku)."""
+        sql = f"""
+            SELECT f.root_id,
+                   COUNT(*) AS files,
+                   COALESCE(SUM(f.size), 0) AS size,
+                   SUM(CASE WHEN (j.status = 'done' AND j.verify_status = 'passed')
+                             OR (c.kind = 'copy' AND c.status = 'done') THEN 1 ELSE 0 END) AS ready,
+                   SUM(CASE WHEN j.status IN ('queued','running') OR c.status IN ('queued','running')
+                            THEN 1 ELSE 0 END) AS queued,
+                   SUM(CASE WHEN j.status = 'failed' OR (j.status = 'done' AND j.verify_status = 'failed')
+                            THEN 1 ELSE 0 END) AS problems,
+                   COALESCE(SUM(CASE WHEN j.status = 'done' AND j.verify_status = 'passed'
+                                     THEN f.size - j.out_size ELSE 0 END), 0) AS saved
+            FROM files f{LIST_JOINS}
+            GROUP BY f.root_id"""
+        with self._lock:
+            rows = self._conn.execute(sql).fetchall()
+        return {r["root_id"]: dict(r) for r in rows}

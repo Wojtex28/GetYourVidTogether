@@ -1,5 +1,36 @@
 # Zmiany
 
+## v0.6.1 – 2026-12-07
+
+- Drzewo folderów: szersze domyślnie (330 px), większe nazwy i grubsze paski, nazwa folderu w pierwszej linii
+  na całą szerokość, a pod nią pasek z liczbami „gotowe/wszystkie · rozmiar” – nic nie wystaje poza ramkę.
+  W nagłówku łączny postęp udziału („92% gotowe”).
+
+## v0.6.0 – 2026-12-07
+
+- **Udziały**: nowa pierwsza zakładka. Każdy dodany folder z nagraniami to osobny udział z własną kartą –
+  liczba nagrań, postęp (gotowe / w kolejce / z błędem), odzyskane miejsce, folder docelowy, „Archiwum kompletne ✓”,
+  akcje: Nagrania, Archiwum docelowe, Skanuj ponownie, Usuń z listy. Dodawanie nowych udziałów jest tutaj.
+- **Przełącznik udziału** na górnym pasku (zapamiętywany) – Nagrania i Archiwum docelowe zawsze pokazują
+  aktywny udział. Nagrania mają nagłówek udziału z „Skanuj ponownie”.
+- **Dokończ archiwum dla podfolderu**: w Archiwum docelowym wybór zakresu (cały udział albo dowolny podfolder);
+  w Nagraniach przy wybranym folderze przycisk „Archiwum tego folderu →”. Plan, Dokończ i raport CSV dotyczą
+  tylko wybranego zakresu.
+- **Kopie zapasowe** stanu aplikacji w folderze `backups\` obok programu: przy starcie, co 6 godzin i na żądanie
+  (Diagnostyka → Kopie zapasowe); przywracanie z listy przy następnym uruchomieniu (obecny stan zapisuje się wtedy
+  jako osobna kopia).
+
+## v0.5.5 – 2026-12-07
+
+- Poprawka: część klipów ShadowPlay ma **uszkodzone fragmenty dźwięku już w oryginale** (błędy AAC typu
+  „Input buffer exhausted before END element”, „Number of bands exceeds limit”). Audio jest kopiowane 1:1,
+  więc wynik miał te same błędy i weryfikacja go odrzucała. Teraz weryfikacja rozdziela błędy obrazu i dźwięku:
+  - błąd obrazu → odrzucenie (jak dotąd),
+  - błąd dźwięku → sprawdzenie audio oryginału; jeśli oryginał ma te same uszkodzenia, plik przechodzi
+    z uwagą „Oryginał ma uszkodzone fragmenty dźwięku … skopiowane bez zmian”; jeśli oryginał jest czysty
+    (czyli uszkodzenie powstało u nas) – odrzucenie.
+- Przycisk **Ponów wszystkie nieudane** w Kolejce.
+
 ## v0.5.4 – 2026-12-06
 
 Dokładniejsze drzewo folderów w Nagraniach:
