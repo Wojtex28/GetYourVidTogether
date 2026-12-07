@@ -61,7 +61,7 @@ function gyvt() {
     expanded: {},
     openPlan: null,
     arch: null,
-    check: { open: false, rootId: null, path: "", mode: "quick", status: null, result: null, error: "" },
+    check: { open: false, rootId: null, path: "", mode: "quick", status: null, result: null, error: "", closing: false, busy: false },
     finish: { open: false, rootId: null, path: "", data: null, error: "", includePending: false, includeExtras: true, startQueue: true, busy: false },
     extrasCopy: { running: false, errors: [] },
     shares: [],
@@ -510,7 +510,8 @@ function gyvt() {
     // ---------------------------------------------------------------- okno „Sprawdź archiwum”
     async openCheck(share) {
       if (!share) return;
-      this.check = { open: true, rootId: share.id, path: share.path, mode: "quick", status: null, result: null, error: "" };
+      this.check = { open: true, rootId: share.id, path: share.path, output: share.output, mode: "quick", status: null,
+                     result: null, error: "", closing: false, busy: false };
       try {
         const st = await api("GET", "/api/validate/status");
         if (st.running) { this.check.status = st; if (st.root_id !== share.id) this.check.error = `Trwa sprawdzanie udziału ${st.root}.`; this.pollCheck(); }
@@ -520,6 +521,40 @@ function gyvt() {
       } catch (e) { this.check.error = e.message; }
     },
     closeCheck() { this.check.open = false; },
+    async openClose(share) {
+      await this.openCheck(share);
+      this.check.closing = true;
+      this.check.openedAt = Date.now() / 1000;  // zakończyć można tylko po sprawdzeniu zrobionym w tym oknie
+      if (!this.checkRunning()) this.check.mode = "deep";
+    },
+    checkCanClose() {
+      const r = this.check.result;
+      return !!(this.check.closing && r && r.ok_all && !this.checkRunning() && r.root_id === this.check.rootId
+                && r.checked_at >= (this.check.openedAt || 0) - 1);
+    },
+    async closeShare() {
+      if (!this.checkCanClose()) return;
+      this.check.busy = true;
+      try {
+        await api("POST", `/api/shares/${this.check.rootId}/close`, { checked_at: this.check.result.checked_at });
+        const path = this.check.path;
+        this.closeCheck();
+        await this.loadRoots();
+        await this.loadShares();
+        this.notify(`Udział ${path} zakończony. Oryginały możesz teraz usunąć sam – karta pokaże, gdy ich już nie będzie.`);
+      } catch (e) { this.check.error = e.message; }
+      finally { this.check.busy = false; }
+    },
+    activeShareList() { return this.shares.filter((s) => !s.closed); },
+    closedShareList() { return this.shares.filter((s) => s.closed); },
+    async reopenShare(s) {
+      if (!confirm(`Otworzyć ponownie udział "${s.path}"?\n\nZniknie oznaczenie „zakończony”. Jeśli oryginałów już nie ma, NIE skanuj go ponownie – skan usunąłby nagrania z pamięci aplikacji.`)) return;
+      try {
+        await api("POST", `/api/shares/${s.id}/reopen`);
+        await this.loadRoots();
+        await this.loadShares();
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
     checkRunning() { return !!(this.check.status && this.check.status.running); },
     async startCheck() {
       this.check.error = "";

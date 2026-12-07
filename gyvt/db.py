@@ -107,6 +107,11 @@ MIGRATIONS: list[str] = [
     ALTER TABLE jobs ADD COLUMN source_path TEXT;
     CREATE INDEX jobs_file_kind ON jobs(file_id, kind);
     """,
+    # v5 – zakończone udziały (archiwum gotowe, oryginały można usunąć)
+    """
+    ALTER TABLE roots ADD COLUMN closed_at REAL;
+    ALTER TABLE roots ADD COLUMN closed_json TEXT;
+    """,
 ]
 
 JOB_ACTIVE = ("queued", "running")
@@ -166,7 +171,7 @@ class Database:
     def list_roots(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                """SELECT r.id, r.path, r.last_scan_at, r.output_dir, COUNT(f.id) AS files,
+                """SELECT r.id, r.path, r.last_scan_at, r.output_dir, r.closed_at, r.closed_json, COUNT(f.id) AS files,
                           COALESCE(SUM(f.size), 0) AS size
                    FROM roots r LEFT JOIN files f ON f.root_id = r.id
                    GROUP BY r.id ORDER BY r.last_scan_at DESC NULLS LAST"""
@@ -177,6 +182,37 @@ class Database:
         with self._lock:
             self._conn.execute("UPDATE roots SET output_dir=? WHERE id=?", (output_dir, root_id))
             self._conn.commit()
+
+    def close_root(self, root_id: int, summary: dict) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE roots SET closed_at=?, closed_json=? WHERE id=?",
+                               (time.time(), json.dumps(summary, ensure_ascii=False), root_id))
+            self._conn.commit()
+
+    def reopen_root(self, root_id: int) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE roots SET closed_at=NULL, closed_json=NULL WHERE id=?", (root_id,))
+            self._conn.commit()
+
+    def root_activity(self, root_id: int) -> dict:
+        """Ostatnia aktywność zadań w udziale i liczba zadań w toku (do warunku zakończenia udziału)."""
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT MAX(COALESCE(j.finished_at, j.started_at, j.created_at)) AS last,
+                          SUM(CASE WHEN j.status IN ('queued','running') THEN 1 ELSE 0 END) AS active
+                   FROM jobs j JOIN files f ON f.id = j.file_id
+                   WHERE f.root_id=? AND j.kind != 'sample'""", (root_id,)).fetchone()
+        return {"last": row["last"], "active": int(row["active"] or 0)}
+
+    def closed_file_ids(self, file_ids: list[int]) -> list[int]:
+        if not file_ids:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                f"""SELECT f.id FROM files f JOIN roots r ON r.id = f.root_id
+                    WHERE r.closed_at IS NOT NULL AND f.id IN ({','.join('?' * len(file_ids))})""",
+                file_ids).fetchall()
+        return [r["id"] for r in rows]
 
     def get_root(self, root_id: int) -> dict | None:
         with self._lock:

@@ -107,6 +107,34 @@ def plan(root: dict, files: list[dict], cfg: dict, roots: list[dict]) -> dict[st
     }
 
 
+def snapshot(p: dict, dirs: list[str]) -> dict:
+    """Co z pozostałych plików jest w archiwum – zapamiętane przy zakończeniu udziału (potem oryginałów może nie być)."""
+    return {"files": [{"rel_path": i["rel_path"], "size": i["size"]} for i in p["done_items"]], "dirs": dirs}
+
+
+def plan_from_snapshot(out_dir: str, snap: dict) -> dict[str, Any]:
+    """Jak plan(), ale wobec listy zapamiętanej przy zakończeniu udziału (oryginały mogły już zniknąć)."""
+    to_copy, conflicts, done = [], [], []
+    for it in snap.get("files", []):
+        target = os.path.join(out_dir, it["rel_path"])
+        it = {**it, "target": target}
+        if not os.path.exists(target):
+            to_copy.append(it)
+        else:
+            try:
+                same = os.path.getsize(target) == it["size"]
+            except OSError:
+                same = False
+            (done if same else conflicts).append(it)
+    dirs = snap.get("dirs", [])
+    return {
+        "output": out_dir, "to_copy": to_copy, "conflicts": conflicts, "done": len(done), "done_items": done,
+        "total": len(snap.get("files", [])), "dirs_total": len(dirs),
+        "missing_dirs": [d for d in dirs if not os.path.isdir(os.path.join(out_dir, d))],
+        "new_videos": [],
+    }
+
+
 def public(p: dict) -> dict:
     """Wersja planu do UI (bez pełnej listy gotowych)."""
     return {k: v for k, v in p.items() if k != "done_items"}

@@ -35,7 +35,7 @@
     <span class="muted small">Udział:</span>
     <select @change="switchShare(Number($event.target.value))" :title="currentRoot() ? currentRoot().path : ''">
       <template x-for="r in roots" :key="r.id">
-        <option :value="r.id" :selected="r.id === rootId" x-text="r.path"></option>
+        <option :value="r.id" :selected="r.id === rootId" x-text="r.path + (r.closed_at ? '  ✓ zakończony' : '')"></option>
       </template>
     </select>
   </div>
@@ -89,7 +89,7 @@
         folder docelowy i postęp. Możesz pracować nad kilkoma naraz albo kończyć je po kolei.</p>
     </div>
     <div class="shares-grid">
-      <template x-for="s in shares" :key="s.id">
+      <template x-for="s in activeShareList()" :key="s.id">
         <div class="card share" :class="{active: s.id === rootId, complete: s.complete}">
           <div class="share-top">
             <code class="share-path" x-text="s.path" :title="s.path"></code>
@@ -163,6 +163,12 @@
             </div>
             <button class="btn small" @click="openCheck(s)" :disabled="!s.available">Sprawdź archiwum…</button>
           </div>
+          <template x-if="s.complete">
+            <div class="share-finish close-row">
+              <div class="small">Archiwum gotowe? <span class="muted">Zakończ udział – potem możesz usunąć oryginały.</span></div>
+              <button class="btn small primary" @click="openClose(s)">Zakończ udział…</button>
+            </div>
+          </template>
           <div class="row share-actions">
             <button class="btn small" @click="openShare(s, 'library')">Nagrania</button>
             <button class="btn small" @click="openShare(s, 'archive')">Archiwum docelowe</button>
@@ -183,6 +189,60 @@
         <p class="small muted">Skan tylko czyta pliki. Udział, który już jest na liście, zostanie po prostu przeskanowany ponownie.</p>
       </div>
     </div>
+  
+    <template x-if="closedShareList().length">
+      <div>
+        <h3 class="shares-subhead">Zakończone udziały</h3>
+        <div class="shares-grid">
+          <template x-for="s in closedShareList()" :key="s.id">
+            <div class="card share closed">
+              <div class="share-top">
+                <code class="share-path" x-text="s.path" :title="s.path"></code>
+                <span class="pill job-done">Zakończony ✓</span>
+              </div>
+              <div class="muted small" x-text="'zakończony ' + new Date(s.closed_at * 1000).toLocaleString('pl-PL', {dateStyle: 'long', timeStyle: 'short'})"></div>
+              <div class="closed-stats">
+                <div><strong x-text="s.closed.files"></strong> nagrań
+                  <span class="muted small" x-text="'(' + s.closed.encoded + ' skompresowanych, ' + s.closed.copied + ' bez zmian)'"></span></div>
+                <div x-show="s.closed.extras_count"><strong x-text="s.closed.extras_count"></strong> pozostałych plików
+                  <span class="muted small" x-text="'(' + fmtBytes(s.closed.extras_size) + ') · ' + s.closed.dirs + ' folderów'"></span></div>
+                <div><span x-text="fmtBytes(s.closed.original_size)"></span> → <strong x-text="fmtBytes(s.closed.archive_size + s.closed.extras_size)"></strong>
+                  <span class="ok-text small" x-text="' odzyskano ' + fmtBytes(s.closed.original_size - s.closed.archive_size)"></span></div>
+              </div>
+              <div class="share-dest small row between">
+                <span><span class="muted">Archiwum:</span> <span x-text="s.output"></span></span>
+                <button class="btn small" @click="openInExplorer(s.output)" :disabled="!s.output_exists">Otwórz</button>
+              </div>
+              <div class="share-finish" :class="s.originals_left ? 'warn' : ''">
+                <div class="small" x-show="s.originals_left">
+                  <strong class="warn-text" x-text="'Oryginały wciąż na dysku: ' + s.originals_left + ' z ' + s.closed.files + ' nagrań'"></strong><br>
+                  <span class="muted">Aplikacja ich nie usuwa – zrób to sam, kiedy będziesz gotów (folder z oryginałami: </span><span x-text="s.path"></span><span class="muted">).</span>
+                </div>
+                <div class="small ok-text" x-show="!s.originals_left">✓ Oryginałów nie ma już na dysku – archiwum jest teraz właściwą kopią.</div>
+              </div>
+              <div class="share-finish check-row">
+                <div class="small">
+                  <template x-if="!s.validated_at"><span class="muted">Archiwum jeszcze nie było sprawdzane</span></template>
+                  <template x-if="s.validated_at">
+                    <span>
+                      <span :class="s.validated_ok ? 'ok-text' : 'warn-text'"
+                            x-text="s.validated_ok ? '✓ Sprawdzone – wszystko na miejscu' : '! Sprawdzone – ' + s.validated_issues + ' do wyjaśnienia'"></span>
+                      <span class="muted" x-text="' · ' + new Date(s.validated_at * 1000).toLocaleString('pl-PL', {dateStyle: 'short', timeStyle: 'short'})"></span>
+                    </span>
+                  </template>
+                </div>
+                <button class="btn small" @click="openCheck(s)" :disabled="!s.output_exists">Sprawdź archiwum…</button>
+              </div>
+              <div class="row share-actions">
+                <button class="btn small" @click="openShare(s, 'library')">Nagrania</button>
+                <button class="btn small" x-show="s.closed.report" @click="openInExplorer(s.closed.report)">Raport CSV</button>
+                <button class="btn small ghost" @click="reopenShare(s)" title="Cofa zakończenie – udział znów można skanować i uzupełniać">Otwórz ponownie</button>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+    </template>
   </section>
 
   <!-- ===================================================== NAGRANIA (źródło) -->
@@ -997,13 +1057,23 @@
       <div class="modal">
         <div class="modal-head">
           <div>
-            <div class="lbl">Sprawdź archiwum udziału</div>
+            <div class="lbl" x-text="check.closing ? 'Zakończ udział' : 'Sprawdź archiwum udziału'"></div>
             <h2 x-text="check.path"></h2>
           </div>
           <button class="btn small ghost" @click="closeCheck()" title="Zamknij">✕</button>
         </div>
 
         <div class="modal-body">
+          <template x-if="check.closing">
+            <div class="close-intro small">
+              <p><strong>Zakończenie udziału</strong> oznacza: archiwum w <code x-text="check.output || 'folderze docelowym'"></code> jest kompletne
+                i od teraz to ono jest Twoim „oryginałem”. Aplikacja zapamięta stan udziału (także listę zrzutów i folderów),
+                zapisze raport <code>_gyvt_raport.csv</code> w archiwum i pokaże udział jako zakończony – również po usunięciu oryginałów.</p>
+              <p class="muted">Aplikacja <strong>nie usuwa</strong> oryginałów – zrobisz to sam, gdy udział będzie zakończony.
+                Zakończyć można tylko po świeżym sprawdzeniu bez żadnych uwag. Przed usunięciem oryginałów polecam tryb <strong>Dokładne</strong>.</p>
+            </div>
+          </template>
+
           <!-- trwa -->
           <template x-if="checkRunning()">
             <div>
@@ -1140,8 +1210,10 @@
         <div class="modal-foot">
           <button class="btn" x-show="checkRunning()" @click="cancelCheck()">Przerwij</button>
           <button class="btn" x-show="!checkRunning()" @click="closeCheck()">Zamknij</button>
-          <button class="btn primary" x-show="!checkRunning()" @click="startCheck()"
+          <button class="btn" :class="checkCanClose() ? '' : 'primary'" x-show="!checkRunning()" @click="startCheck()"
                   x-text="check.result ? 'Sprawdź ponownie' : 'Sprawdź'"></button>
+          <button class="btn primary" x-show="check.closing && !checkRunning()" :disabled="!checkCanClose() || check.busy"
+                  @click="closeShare()" :title="checkCanClose() ? '' : 'Najpierw sprawdź archiwum w tym oknie – wynik musi być bez uwag'">Zakończ udział</button>
         </div>
       </div>
     </div>
