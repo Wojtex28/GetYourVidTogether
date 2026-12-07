@@ -474,6 +474,15 @@ def _scoped_files(root_id: int, folder: str) -> list[dict]:
     return [f for f in files if f["rel_path"].replace("\\", "/").startswith(prefix)]
 
 
+@app.get("/api/stats/overview")
+def stats_overview():
+    out = db.overview_stats()
+    roots = db.list_roots()
+    out["shares"] = len(roots)
+    out["shares_closed"] = sum(1 for r in roots if r.get("closed_at"))
+    return out
+
+
 @app.get("/api/shares")
 def shares():
     """Udziały = zeskanowane foldery, każdy z własnym postępem i folderem docelowym."""
