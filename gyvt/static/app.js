@@ -64,6 +64,7 @@ function gyvt() {
     check: { open: false, rootId: null, path: "", mode: "quick", status: null, result: null, error: "", closing: false, busy: false },
     finish: { open: false, rootId: null, path: "", data: null, error: "", includePending: false, includeExtras: true, startQueue: true, busy: false },
     extrasCopy: { running: false, errors: [] },
+    queueScope: (() => { try { return localStorage.getItem("gyvt.queueScope") || "current"; } catch (_) { return "current"; } })(),
     shares: [],
     newShare: "",
     backups: { backups: [] },
@@ -390,7 +391,10 @@ function gyvt() {
     async pollQueue(first = false) {
       let q;
       const since = this._since;
-      try { q = await api("GET", "/api/queue" + (since != null ? "?since=" + since : "")); } catch (_) { return; }
+      const params = [];
+      if (since != null) params.push("since=" + since);
+      if (this.queueScope === "current" && this.rootId) params.push("root_id=" + this.rootId);
+      try { q = await api("GET", "/api/queue" + (params.length ? "?" + params.join("&") : "")); } catch (_) { return; }
       this.queue = q;
       this._since = q.now;
       if (first && q.settings) this.settingsForm = { ...q.settings, parallel: String(q.settings.parallel) };
@@ -441,6 +445,7 @@ function gyvt() {
       const r = this.roots.find((x) => x.id === id);
       if (!r) return;
       await this.selectRoot(r);
+      if (this.queueScope === "current") this.pollQueue();
       if (this.tab === "archive") await this.loadArchive();
     },
     async openShare(s, tab) {
@@ -720,7 +725,7 @@ function gyvt() {
 
     async verifyUnverified() {
       try {
-        const r = await api("POST", "/api/queue/verify-unverified");
+        const r = await api("POST", "/api/queue/verify-unverified" + (this.queueScoped() ? "?root_id=" + this.rootId : ""));
         await this.pollQueue();
         this.notify(`Dodano weryfikację: ${r.added}` + (this.queue.running ? "" : ". Kliknij Start."));
       } catch (e) { this.notify(e.message, "bad"); }
@@ -735,12 +740,29 @@ function gyvt() {
         .filter(Boolean).join(". ") + ".";
     },
 
-    queueStats() {
-      const c = (this.queue.stats && this.queue.stats.counts) || {};
+    queueStats(scoped = false) {
+      const st = scoped ? this.qs() : this.queue.stats;
+      const c = (st && st.counts) || {};
       return { queued: c.queued || 0, running: c.running || 0, done: c.done || 0, failed: c.failed || 0 };
     },
     queueActiveCount() {
-      return (this.queue.queued_total || 0) + (this.queue.currents || []).length;
+      return (this.queue.queued_total_all || 0) + (this.queue.currents || []).length;
+    },
+    // widok Kolejki: wszystkie udziały albo tylko bieżący (z górnego paska)
+    queueScoped() {
+      return this.queueScope === "current" && !!this.rootId && this.queue.scope_root_id === this.rootId;
+    },
+    qs() { return (this.queueScoped() ? this.queue.scope_stats : this.queue.stats) || {}; },
+    async setQueueScope(scope) {
+      this.queueScope = scope;
+      try { localStorage.setItem("gyvt.queueScope", scope); } catch (_) { /* ignoruj */ }
+      await this.pollQueue();
+    },
+    rootLabel(id) {
+      const r = this.roots.find((x) => x.id === id);
+      if (!r) return "";
+      const parts = r.path.replace(/[\\/]+$/, "").split(/[\\/]/);
+      return parts[parts.length - 1] || r.path;
     },
     suffixExample() {
       const ext = this.settingsForm.container === "mkv" ? "mkv" : "mp4";

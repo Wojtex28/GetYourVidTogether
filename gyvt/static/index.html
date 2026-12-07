@@ -615,6 +615,19 @@
       <div class="banner" :class="queue.message.kind" x-text="queue.message.text"></div>
     </template>
 
+    <div class="queue-scope">
+      <div class="scope-seg">
+        <button :class="{on: !queueScoped()}" @click="setQueueScope('all')"><span>Wszystkie udziały</span>
+          <span class="count" x-text="queueActiveCount()"></span></button>
+        <button :class="{on: queueScoped()}" @click="setQueueScope('current')" :disabled="!rootId"
+                :title="currentRoot() ? currentRoot().path : ''"><span x-text="'Bieżący udział' + (currentRoot() ? ': ' + rootLabel(rootId) : '')"></span>
+          <span class="count" x-show="queueScoped()" x-text="(queue.queued_total || 0) + (queue.jobs || []).filter(j => j.status === 'running').length"></span></button>
+      </div>
+      <span class="small muted" x-text="queueScoped()
+        ? 'Lista zadań i liczby tylko z tego udziału (zmienisz go na górnym pasku). Start i wstrzymanie działają na całą kolejkę.'
+        : 'Lista zadań i liczby ze wszystkich udziałów razem.'"></span>
+    </div>
+
     <div class="queue-top">
       <div class="queue-left">
       <!-- sterowanie -->
@@ -623,12 +636,17 @@
           <div>
             <div class="state" :class="queue.running ? 'on' : 'off'"
                  x-text="queue.running ? (queue.current && queue.current.kind === 'encode' ? 'Kodowanie trwa' : 'Kolejka uruchomiona') : (queueStats().queued ? 'Kolejka wstrzymana' : 'Kolejka pusta')"></div>
-            <div class="small muted" x-show="queueStats().queued">
-              <span x-text="queueStats().queued + ' w kolejce · ' + fmtDur(queue.stats.remaining_duration) + ' nagrań · ' + fmtBytes(queue.stats.remaining_size)"></span>
-              <template x-if="queue.stats.eta_total">
+            <div class="small muted" x-show="queueStats(true).queued">
+              <span x-text="(queueScoped() ? 'W tym udziale: ' : '') + queueStats(true).queued + ' w kolejce · ' + fmtDur(qs().remaining_duration) + ' nagrań · ' + fmtBytes(qs().remaining_size)"></span>
+              <template x-if="!queueScoped() && queue.stats.eta_total">
                 <span x-text="' · gotowe za ok. ' + fmtEta(queue.stats.eta_total)"></span>
               </template>
+              <template x-if="queueScoped() && qs().work_total">
+                <span x-text="' · ok. ' + fmtEta(qs().work_total) + ' pracy'"></span>
+              </template>
             </div>
+            <div class="small muted" x-show="queueScoped() && queueStats().queued > queueStats(true).queued"
+                 x-text="'Cała kolejka: ' + queueStats().queued + ' w kolejce' + (queue.stats.eta_total ? ', gotowe za ok. ' + fmtEta(queue.stats.eta_total) : '')"></div>
           </div>
           <div class="row">
             <button class="btn primary" x-show="!queue.running" @click="queueAction('start')" :disabled="!queueStats().queued">▶ Start</button>
@@ -638,16 +656,16 @@
         </div>
 
         <div class="mini-stats">
-          <div><span class="label">Gotowe (zweryfikowane)</span><strong x-text="queue.stats.verified || 0"></strong></div>
+          <div><span class="label" x-text="queueScoped() ? 'Gotowe w tym udziale' : 'Gotowe (zweryfikowane)'"></span><strong x-text="qs().verified || 0"></strong></div>
           <div><span class="label">Przed → po</span>
-            <strong x-text="queue.stats.done_source_size ? fmtBytes(queue.stats.done_source_size) + ' → ' + fmtBytes(queue.stats.done_output_size) : '—'"></strong></div>
+            <strong x-text="qs().done_source_size ? fmtBytes(qs().done_source_size) + ' → ' + fmtBytes(qs().done_output_size) : '—'"></strong></div>
           <div><span class="label">Odzyskane miejsce</span>
-            <strong class="ok-text" x-text="queue.stats.done_source_size ? fmtBytes(queue.stats.done_source_size - queue.stats.done_output_size) : '—'"></strong></div>
-          <div><span class="label">Błędy</span><strong :class="{'bad-text': queueStats().failed}" x-text="queueStats().failed"></strong></div>
+            <strong class="ok-text" x-text="qs().done_source_size ? fmtBytes(qs().done_source_size - qs().done_output_size) : '—'"></strong></div>
+          <div><span class="label">Błędy</span><strong :class="{'bad-text': queueStats(true).failed}" x-text="queueStats(true).failed"></strong></div>
         </div>
-        <template x-if="queue.stats.unverified">
+        <template x-if="qs().unverified">
           <div class="unverified-row">
-            <span class="small" x-text="queue.stats.unverified + ' zakodowanych plików czeka na weryfikację (np. z v0.2).'"></span>
+            <span class="small" x-text="qs().unverified + ' zakodowanych plików czeka na weryfikację (np. z v0.2).'"></span>
             <button class="btn small" @click="verifyUnverified()">Dodaj weryfikację do kolejki</button>
           </div>
         </template>
@@ -656,12 +674,16 @@
     <!-- bieżące zadania (przy równoległym kodowaniu kilka naraz) -->
     <div class="currents">
       <template x-for="c in (queue.currents || [])" :key="c.job_id">
-        <div class="card current">
+        <div class="card current" :class="{'other-share': queueScoped() && c.root_id && c.root_id !== rootId}">
           <div class="row between">
             <div class="cur-title">
               <span class="tag" :class="{verify: c.phase === 'verify'}" x-text="currentTag(c)"></span>
               <strong x-text="baseName(c.rel_path)"></strong>
               <span class="muted small" x-text="dirName(c.rel_path)"></span>
+              <span class="share-tag" x-show="c.root_id && (!queueScoped() || c.root_id !== rootId)"
+                    :class="{other: queueScoped() && c.root_id !== rootId}"
+                    :title="queueScoped() && c.root_id !== rootId ? 'To zadanie należy do innego udziału' : ''"
+                    x-text="rootLabel(c.root_id)"></span>
             </div>
             <span class="big-pct" x-text="Math.floor((c.progress || 0) * 100) + '%'"></span>
           </div>
@@ -798,7 +820,8 @@
                 <tr :class="'jstat-' + j.status">
                   <td class="c-name">
                     <div class="fname" x-text="baseName(j.rel_path)"></div>
-                    <div class="fdir" x-text="dirName(j.rel_path)"></div>
+                    <div class="fdir"><span class="share-tag" x-show="!queueScoped()" x-text="rootLabel(j.root_id)"></span>
+                      <span x-text="dirName(j.rel_path)"></span></div>
                   </td>
                   <td x-text="{sample: 'Próbka', verify: 'Weryfikacja', encode: 'Kodowanie', copy: 'Kopia bez zmian', move: 'Przeniesienie'}[j.kind]"></td>
                   <td>

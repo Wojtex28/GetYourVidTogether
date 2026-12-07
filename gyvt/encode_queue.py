@@ -603,7 +603,8 @@ class EncodeQueue:
     def _current_info(self, job: dict, f: dict, encoder: str, quality: str, media_duration: float,
                       output: str, phase: str) -> dict[str, Any]:
         return {
-            "job_id": job["id"], "file_id": f["id"], "kind": job["kind"], "rel_path": f["rel_path"],
+            "job_id": job["id"], "file_id": f["id"], "root_id": f.get("root_id"), "kind": job["kind"],
+            "rel_path": f["rel_path"],
             "encoder": encoder, "quality": quality, "started_at": time.time(), "phase": phase,
             "media_duration": media_duration, "source_size": f["size"],
             "progress": 0.0, "fps": None, "speed": None, "eta": None, "out_size": 0, "est_final": None,

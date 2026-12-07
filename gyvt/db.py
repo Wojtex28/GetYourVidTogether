@@ -454,50 +454,60 @@ class Database:
             self._conn.commit()
         return [dict(r) for r in rows]
 
-    def list_jobs(self, limit_queued: int = 100, limit_finished: int = 100) -> dict[str, Any]:
+    def list_jobs(self, limit_queued: int = 100, limit_finished: int = 100,
+                  root_id: int | None = None) -> dict[str, Any]:
         """Bieżące + pierwsze N oczekujących + ostatnie N zakończonych. Przy tysiącach plików
-        w kolejce nie ma sensu wysyłać (i rysować) wszystkiego co sekundę."""
+        w kolejce nie ma sensu wysyłać (i rysować) wszystkiego co sekundę. root_id = tylko jeden udział."""
         base = ("SELECT j.*, f.rel_path, f.path AS source_path, f.size AS source_size, f.duration, "
-                "f.est_size, f.sample_est_size, r.path AS root FROM jobs j "
+                "f.est_size, f.sample_est_size, f.root_id, r.path AS root FROM jobs j "
                 "JOIN files f ON f.id = j.file_id JOIN roots r ON r.id = f.root_id ")
+        scope, args = ("AND f.root_id=? ", (root_id,)) if root_id is not None else ("", ())
+        cnt = "SELECT COUNT(*) FROM jobs j JOIN files f ON f.id = j.file_id "
         with self._lock:
-            running = self._conn.execute(base + "WHERE j.status='running'").fetchall()
+            running = self._conn.execute(base + "WHERE j.status='running' " + scope, args).fetchall()
             queued = self._conn.execute(
-                base + "WHERE j.status='queued' ORDER BY j.kind='sample' DESC, j.position LIMIT ?",
-                (limit_queued,)).fetchall()
-            queued_total = self._conn.execute("SELECT COUNT(*) FROM jobs WHERE status='queued'").fetchone()[0]
+                base + "WHERE j.status='queued' " + scope + "ORDER BY j.kind='sample' DESC, j.position LIMIT ?",
+                (*args, limit_queued)).fetchall()
+            queued_total = self._conn.execute(cnt + "WHERE j.status='queued' " + scope, args).fetchone()[0]
             finished = self._conn.execute(
-                base + "WHERE j.status NOT IN ('queued','running') ORDER BY j.finished_at DESC LIMIT ?",
-                (limit_finished,)).fetchall()
+                base + "WHERE j.status NOT IN ('queued','running') " + scope + "ORDER BY j.finished_at DESC LIMIT ?",
+                (*args, limit_finished)).fetchall()
             finished_total = self._conn.execute(
-                "SELECT COUNT(*) FROM jobs WHERE status NOT IN ('queued','running')").fetchone()[0]
+                cnt + "WHERE j.status NOT IN ('queued','running') " + scope, args).fetchone()[0]
+            queued_all = self._conn.execute("SELECT COUNT(*) FROM jobs WHERE status='queued'").fetchone()[0]
         out = []
         for r in [*running, *queued, *finished]:
             d = dict(r)
             d["notes"] = json.loads(d.pop("notes_json") or "[]")
             d.pop("command", None)
             out.append(d)
-        return {"jobs": out, "queued_total": queued_total, "finished_total": finished_total}
+        return {"jobs": out, "queued_total": queued_total, "finished_total": finished_total,
+                "queued_total_all": queued_all}
 
-    def queue_stats(self) -> dict[str, Any]:
+    def queue_stats(self, root_id: int | None = None) -> dict[str, Any]:
+        scope, args = (" AND f.root_id=?", (root_id,)) if root_id is not None else ("", ())
         with self._lock:
             counts = {r[0]: r[1] for r in self._conn.execute(
-                "SELECT status, COUNT(*) FROM jobs WHERE kind='encode' GROUP BY status").fetchall()}
+                "SELECT j.status, COUNT(*) FROM jobs j JOIN files f ON f.id=j.file_id "
+                "WHERE j.kind='encode'" + scope + " GROUP BY j.status", args).fetchall()}
             remaining = self._conn.execute(
                 """SELECT COALESCE(SUM(f.duration), 0), COALESCE(SUM(f.size), 0) FROM jobs j
-                   JOIN files f ON f.id=j.file_id WHERE j.kind='encode' AND j.status='queued'""").fetchone()
-            # Średnia szybkość = sekundy nagrania / sekundy pracy, z ostatnich 20 udanych zadań.
+                   JOIN files f ON f.id=j.file_id WHERE j.kind='encode' AND j.status='queued'""" + scope,
+                args).fetchone()
+            # Średnia szybkość = sekundy nagrania / sekundy pracy, z ostatnich 20 udanych zadań (zawsze globalnie –
+            # to cecha sprzętu, nie udziału).
             perf = self._conn.execute(
                 """SELECT COALESCE(SUM(media_duration), 0), COALESCE(SUM(finished_at - started_at), 0)
                    FROM (SELECT media_duration, finished_at, started_at FROM jobs
                          WHERE kind='encode' AND status='done' AND media_duration > 0
                          ORDER BY finished_at DESC LIMIT 20)""").fetchone()
             verify = {r[0] or "none": r[1] for r in self._conn.execute(
-                "SELECT verify_status, COUNT(*) FROM jobs WHERE kind='encode' AND status='done' "
-                "GROUP BY verify_status").fetchall()}
+                "SELECT j.verify_status, COUNT(*) FROM jobs j JOIN files f ON f.id=j.file_id "
+                "WHERE j.kind='encode' AND j.status='done'" + scope + " GROUP BY j.verify_status", args).fetchall()}
             saved = self._conn.execute(
                 """SELECT COALESCE(SUM(f.size), 0), COALESCE(SUM(j.out_size), 0) FROM jobs j
-                   JOIN files f ON f.id=j.file_id WHERE j.kind='encode' AND j.status='done'""").fetchone()
+                   JOIN files f ON f.id=j.file_id WHERE j.kind='encode' AND j.status='done'""" + scope,
+                args).fetchone()
         return {
             "counts": counts,
             "verified": verify.get("passed", 0),
