@@ -1,5 +1,19 @@
 # Zmiany
 
+## v0.6.0 – 2026-12-07
+
+- **Udziały**: nowa pierwsza zakładka. Każdy dodany folder z nagraniami to osobny udział z własną kartą –
+  liczba nagrań, postęp (gotowe / w kolejce / z błędem), odzyskane miejsce, folder docelowy, „Archiwum kompletne ✓”,
+  akcje: Nagrania, Archiwum docelowe, Skanuj ponownie, Usuń z listy. Dodawanie nowych udziałów jest tutaj.
+- **Przełącznik udziału** na górnym pasku (zapamiętywany) – Nagrania i Archiwum docelowe zawsze pokazują
+  aktywny udział. Nagrania mają nagłówek udziału z „Skanuj ponownie”.
+- **Dokończ archiwum dla podfolderu**: w Archiwum docelowym wybór zakresu (cały udział albo dowolny podfolder);
+  w Nagraniach przy wybranym folderze przycisk „Archiwum tego folderu →”. Plan, Dokończ i raport CSV dotyczą
+  tylko wybranego zakresu.
+- **Kopie zapasowe** stanu aplikacji w folderze `backups\` obok programu: przy starcie, co 6 godzin i na żądanie
+  (Diagnostyka → Kopie zapasowe); przywracanie z listy przy następnym uruchomieniu (obecny stan zapisuje się wtedy
+  jako osobna kopia).
+
 ## v0.5.5 – 2026-12-07
 
 - Poprawka: część klipów ShadowPlay ma **uszkodzone fragmenty dźwięku już w oryginale** (błędy AAC typu

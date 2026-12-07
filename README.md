@@ -50,6 +50,19 @@ Powrót do starszej wersji: `git log --oneline` pokaże listę zmian, `git check
 - `config.local.toml` – **Twoje** zmiany; skopiuj `config.local.example.toml` i wpisz tylko to, co chcesz zmienić,
 - `data/` – baza wyników (`gyvt.sqlite3`), log (`gyvt.log`) i ostatnia diagnostyka.
 
+## Udziały
+
+Udział to folder z nagraniami (np. `G:\Gaming_GeneralArchive`), który skanujesz i archiwizujesz jako całość.
+Zakładka **Udziały** pokazuje wszystkie z postępem; tam też dodajesz nowe. Aktywny udział wybierasz przełącznikiem
+na górnym pasku – Nagrania i Archiwum docelowe zawsze dotyczą właśnie jego. „Dokończ archiwum” możesz zrobić
+dla całego udziału albo tylko dla wybranego podfolderu.
+
+## Gdzie jest stan aplikacji i kopie zapasowe
+
+Wszystko, co aplikacja wie (udziały, wyniki skanów, kolejka, ustawienia), jest w `data\gyvt.sqlite3`.
+Kopie trafiają do `backups\` obok programu: przy starcie, co 6 godzin i na żądanie
+(Diagnostyka → Kopie zapasowe). Przywracanie: wybierz kopię → zamknij aplikację → `start.bat`.
+
 ## Kodowanie
 
 1. W **Nagraniach** wybierz zeskanowany folder. Pod listą folderów widać, **gdzie trafią wyniki** –
@@ -140,6 +153,8 @@ gyvt/
   verify.py       sprawdzanie wyniku (długość, ścieżki, dekodowanie)
   archive.py      stan każdego nagrania względem folderu docelowego, raport
   calibration.py  szacunki z mediany Twoich zakodowanych plików
+  backup.py       kopie zapasowe bazy (backups/), przywracanie przy starcie
+  filetimes.py    daty z oryginału na wynik
   ffmpeg.py       uruchamianie ffmpeg/ffprobe, parsowanie wyników
   db.py           SQLite + migracje schematu
   static/         panel: index.html, app.js, style.css, Alpine.js (bez budowania)

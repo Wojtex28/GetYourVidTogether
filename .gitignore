@@ -1,6 +1,7 @@
 # Lokalne ustawienia i dane – nigdy nie trafiają do repo
 config.local.toml
 data/
+backups/
 
 # Python / uv
 .venv/

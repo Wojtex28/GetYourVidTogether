@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, analyzer, archive, calibration
+from . import __version__, analyzer, archive, backup, calibration
 from .config import DATA_DIR, load_config
 from .db import Database
 from .diagnostics import Diagnostics
@@ -30,7 +30,9 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 SAMPLES_DIR = DATA_DIR / "samples"
 
 cfg = load_config()
+_restore_message = backup.apply_pending_restore()  # przed otwarciem bazy!
 db = Database(DATA_DIR / "gyvt.sqlite3")
+backup.start_scheduler()
 scanner = Scanner(db, cfg)
 diagnostics = Diagnostics(cfg, DATA_DIR / "diagnostics.json")
 encode_queue = EncodeQueue(db, cfg, diagnostics, SAMPLES_DIR)
@@ -125,6 +127,7 @@ class SettingsRequest(BaseModel):
 
 class CompleteRequest(BaseModel):
     include_pending: bool = False  # pliki jeszcze nieskompresowane: skopiować oryginał zamiast czekać
+    folder: str = ""  # podfolder udziału (np. "Nagrania z GDD AC130"), puste = cały udział
 
 
 class OutputRequest(BaseModel):
@@ -166,7 +169,7 @@ def pick_folder(initial: str = ""):
 def _allowed_path(path: str) -> bool:
     """Otwierać pozwalamy tylko to, co aplikacja zna: próbki, zeskanowane foldery i ich foldery
     docelowe – nie dowolne ścieżki podesłane z zewnątrz."""
-    if is_inside(path, SAMPLES_DIR):
+    if is_inside(path, SAMPLES_DIR) or is_inside(path, backup.BACKUP_DIR):
         return True
     for r in db.list_roots():
         if is_inside(path, r["path"]) or is_inside(path, resolve_output_dir(r["path"], r.get("output_dir"))):
@@ -432,17 +435,46 @@ def _root_or_404(root_id: int) -> dict:
     return root
 
 
+def _scoped_files(root_id: int, folder: str) -> list[dict]:
+    files = db.list_files(root_id)
+    folder = folder.strip().strip("/\\").replace("\\", "/")
+    if not folder:
+        return files
+    prefix = folder + "/"
+    return [f for f in files if f["rel_path"].replace("\\", "/").startswith(prefix)]
+
+
+@app.get("/api/shares")
+def shares():
+    """Udziały = zeskanowane foldery, każdy z własnym postępem i folderem docelowym."""
+    stats = db.share_stats()
+    out = []
+    for r in db.list_roots():
+        st = stats.get(r["id"], {})
+        files = int(st.get("files") or 0)
+        ready = int(st.get("ready") or 0)
+        output = resolve_output_dir(r["path"], r.get("output_dir"))
+        out.append({**r, "files": files, "size": int(st.get("size") or 0), "ready": ready,
+                    "queued": int(st.get("queued") or 0), "problems": int(st.get("problems") or 0),
+                    "saved": int(st.get("saved") or 0), "output": output,
+                    "output_exists": os.path.isdir(output), "complete": files > 0 and ready == files,
+                    "available": os.path.isdir(r["path"])})
+    return out
+
+
 @app.get("/api/archive/{root_id}")
-def archive_plan(root_id: int):
+def archive_plan(root_id: int, folder: str = ""):
     root = _root_or_404(root_id)
-    return archive.plan(root, db.list_files(root_id))
+    result = archive.plan(root, _scoped_files(root_id, folder))
+    result["folder"] = folder
+    return result
 
 
 @app.post("/api/archive/{root_id}/complete")
 def archive_complete(root_id: int, req: CompleteRequest):
     """Dodaje do kolejki wszystko, czego brakuje do kompletnego archiwum."""
     root = _root_or_404(root_id)
-    p = archive.plan(root, db.list_files(root_id))
+    p = archive.plan(root, _scoped_files(root_id, req.folder))
     by_state: dict[str, list[int]] = {}
     for fid, st in p["per_file"].items():
         by_state.setdefault(st, []).append(int(fid))
@@ -457,9 +489,9 @@ def archive_complete(root_id: int, req: CompleteRequest):
 
 
 @app.get("/api/archive/{root_id}/report.csv")
-def archive_report(root_id: int):
+def archive_report(root_id: int, folder: str = ""):
     root = _root_or_404(root_id)
-    data = archive.report_csv(root, db.list_files(root_id))
+    data = archive.report_csv(root, _scoped_files(root_id, folder))
     return StreamingResponse(iter([data]), media_type="text/csv; charset=utf-8",
                              headers={"Content-Disposition": 'attachment; filename="raport_archiwum.csv"'})
 
@@ -486,6 +518,39 @@ def file_plan(file_id: int):
     root = _root_or_404(f["root_id"])
     s = encode_queue.settings()
     return archive.file_target(f, root, db.get_probe(file_id), s["container"], s.get("name_suffix") or "")
+
+
+# ------------------------------------------------------------------ backups
+@app.get("/api/backups")
+def backups_list():
+    global _restore_message
+    message, _restore_message = _restore_message, None  # komunikat o przywróceniu – pokaż tylko raz
+    return {"backups": backup.list_backups(), "folder": str(backup.BACKUP_DIR),
+            "pending_restore": backup.pending_restore(), "restored_message": message,
+            "database": str(DATA_DIR / "gyvt.sqlite3")}
+
+
+@app.post("/api/backups")
+def backups_create():
+    b = backup.create_backup("manual")
+    if not b:
+        raise HTTPException(500, "Nie udało się utworzyć kopii")
+    return b
+
+
+@app.post("/api/backups/{name}/restore")
+def backups_restore(name: str):
+    try:
+        backup.schedule_restore(name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True}
+
+
+@app.post("/api/backups/cancel-restore")
+def backups_cancel_restore():
+    backup.cancel_restore()
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ diagnostics

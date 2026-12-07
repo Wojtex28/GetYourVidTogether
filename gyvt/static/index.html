@@ -17,6 +17,9 @@
     <span class="ver" x-text="'v' + (meta.version || '')"></span>
   </div>
   <nav class="tabs">
+    <button :class="{active: tab === 'shares'}" @click="openShares()">Udziały
+      <span class="badge" x-show="roots.length" x-text="roots.length"></span>
+    </button>
     <button :class="{active: tab === 'library'}" @click="tab = 'library'">Nagrania</button>
     <button :class="{active: tab === 'queue'}" @click="tab = 'queue'; pollQueue()">Kolejka
       <span class="badge" x-show="queueActiveCount() > 0" :class="{live: queue.current}" x-text="queueActiveCount()"></span>
@@ -28,6 +31,14 @@
       <span class="dot" :class="ffmpegOk ? 'ok' : 'bad'"></span>
     </button>
   </nav>
+  <div class="share-switch" x-show="roots.length">
+    <span class="muted small">Udział:</span>
+    <select @change="switchShare(Number($event.target.value))" :title="currentRoot() ? currentRoot().path : ''">
+      <template x-for="r in roots" :key="r.id">
+        <option :value="r.id" :selected="r.id === rootId" x-text="r.path"></option>
+      </template>
+    </select>
+  </div>
 </header>
 
 <main>
@@ -53,40 +64,94 @@
     <div class="toast" :class="toast.kind" x-text="toast.text" @click="toast = null"></div>
   </template>
 
-  <!-- ===================================================== NAGRANIA (źródło) -->
-  <section x-show="tab === 'library'">
-    <div class="card">
-      <h2>Folder z nagraniami</h2>
-      <div class="row">
-        <input class="path" type="text" x-model="pathInput" placeholder="np. D:\Nagrania albo \\NAS\wideo\gry"
-               @keydown.enter="startScan()" :disabled="scan.running">
-        <button class="btn" @click="pickFolder()" :disabled="scan.running || picking">
-          <span x-text="picking ? 'Otwieram…' : 'Wybierz…'"></span>
-        </button>
-        <button class="btn primary" @click="startScan()" :disabled="scan.running || !pathInput.trim()">Skanuj</button>
+  <!-- postęp skanu (widoczny w każdej zakładce) -->
+  <template x-if="scan.running">
+    <div class="card progress-card">
+      <div class="row between">
+        <strong x-text="(scan.phase === 'listing' ? 'Szukam plików w ' : 'Odczytuję nagrania w ') + (scan.root || '') + '…'"></strong>
+        <button class="btn small" @click="cancelScan()">Przerwij</button>
       </div>
-      <label class="check small">
-        <input type="checkbox" x-model="forceRescan" :disabled="scan.running">
-        Odczytaj wszystkie pliki od nowa (domyślnie tylko nowe i zmienione)
-      </label>
+      <div class="bar"><div :style="'width:' + scanPct() + '%'"></div></div>
+      <div class="small muted">
+        <span x-text="scan.done + ' / ' + scan.total"></span>
+        <template x-if="scan.reused"><span x-text="' · bez zmian: ' + scan.reused"></span></template>
+        <template x-if="scan.errors"><span class="bad-text" x-text="' · błędy: ' + scan.errors"></span></template>
+        <template x-if="scan.current"><span x-text="' · ' + scan.current"></span></template>
+      </div>
+    </div>
+  </template>
 
-      <template x-if="roots.length">
-        <div class="roots">
-          <span class="muted small">Zeskanowane foldery:</span>
-          <template x-for="r in roots" :key="r.id">
-            <span class="chip" :class="{active: r.id === rootId}">
-              <button class="chip-main" @click="selectRoot(r)" :title="r.path">
-                <span x-text="shortPath(r.path)"></span>
-                <span class="muted" x-text="'· ' + r.files + ' plików · ' + fmtBytes(r.size)"></span>
-              </button>
-              <button class="chip-x" title="Usuń z listy (pliki na dysku zostają)" @click="forgetRoot(r)">×</button>
-            </span>
-          </template>
+  <!-- ===================================================== UDZIAŁY -->
+  <section x-show="tab === 'shares'">
+    <div class="shares-intro">
+      <h2>Udziały</h2>
+      <p class="muted small">Udział to folder z nagraniami, który skanujesz i archiwizujesz jako całość – każdy ma własny
+        folder docelowy i postęp. Możesz pracować nad kilkoma naraz albo kończyć je po kolei.</p>
+    </div>
+    <div class="shares-grid">
+      <template x-for="s in shares" :key="s.id">
+        <div class="card share" :class="{active: s.id === rootId, complete: s.complete}">
+          <div class="share-top">
+            <code class="share-path" x-text="s.path" :title="s.path"></code>
+            <span class="pill job-done" x-show="s.complete">Archiwum kompletne ✓</span>
+            <span class="pill job-failed" x-show="!s.available" title="Folder nie jest teraz dostępny (odłączony dysk?)">niedostępny</span>
+          </div>
+          <div class="muted small" x-text="s.files + ' nagrań · ' + fmtBytes(s.size) + (s.last_scan_at ? ' · skan ' + new Date(s.last_scan_at * 1000).toLocaleDateString('pl-PL') : '')"></div>
+          <div class="share-bar"><span class="ok" :style="'width:' + pct(s.ready, s.files) + '%'"></span><span class="q" :style="'width:' + pct(s.queued, s.files) + '%'"></span></div>
+          <div class="share-stats small">
+            <span><strong x-text="s.ready"></strong> gotowych z <span x-text="s.files"></span> (<span x-text="Math.floor(pct(s.ready, s.files)) + '%'"></span>)</span>
+            <span x-show="s.queued" x-text="s.queued + ' w kolejce'"></span>
+            <span class="bad-text" x-show="s.problems" x-text="s.problems + ' z błędem'"></span>
+            <span class="ok-text" x-show="s.saved" x-text="'odzyskano ' + fmtBytes(s.saved)"></span>
+          </div>
+          <div class="share-dest small"><span class="muted">→</span> <span x-text="s.output"></span></div>
+          <div class="row share-actions">
+            <button class="btn small primary" @click="openShare(s, 'library')">Nagrania</button>
+            <button class="btn small" @click="openShare(s, 'archive')">Archiwum docelowe</button>
+            <button class="btn small" @click="rescanShare(s)" :disabled="scan.running || !s.available">Skanuj ponownie</button>
+            <button class="btn small ghost" @click="forgetRoot(s)" title="Usuwa udział z aplikacji – pliki na dysku zostają">Usuń z listy</button>
+          </div>
         </div>
       </template>
 
-      <!-- folder docelowy -->
-      <template x-if="currentRoot()">
+      <div class="card share add">
+        <h3>Dodaj udział</h3>
+        <div class="row">
+          <input class="path" type="text" x-model="newShare" placeholder="np. G:\Gaming_GeneralArchive albo \\NAS\wideo"
+                 @keydown.enter="addShare()" :disabled="scan.running">
+          <button class="btn" @click="pickNewShare()" :disabled="scan.running || picking" x-text="picking ? 'Otwieram…' : 'Wybierz…'"></button>
+        </div>
+        <button class="btn primary" @click="addShare()" :disabled="scan.running || !newShare.trim()">Dodaj i skanuj</button>
+        <p class="small muted">Skan tylko czyta pliki. Udział, który już jest na liście, zostanie po prostu przeskanowany ponownie.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================== NAGRANIA (źródło) -->
+  <section x-show="tab === 'library'">
+    <template x-if="!roots.length && !scan.running">
+      <div class="card empty">Nie masz jeszcze żadnego udziału.
+        <button class="btn primary" @click="openShares()">Dodaj udział</button></div>
+    </template>
+
+    <template x-if="currentRoot()">
+      <div class="card share-head">
+        <div class="row between">
+          <div class="share-title">
+            <div class="lbl">Udział</div>
+            <h2 x-text="currentRoot().path"></h2>
+            <div class="muted small" x-text="files.length + ' nagrań · ' + fmtBytes(sum(files, 'size'))"></div>
+          </div>
+          <div class="row">
+            <label class="check small" style="margin: 0">
+              <input type="checkbox" x-model="forceRescan" :disabled="scan.running"> od nowa
+            </label>
+            <button class="btn" @click="rescanShare(currentRoot())" :disabled="scan.running">Skanuj ponownie</button>
+            <button class="btn" @click="openShares()">Wszystkie udziały</button>
+          </div>
+        </div>
+
+        <!-- folder docelowy -->
         <div class="output-row">
           <span class="muted small">Wyniki kompresji trafią do:</span>
           <code class="out-path" x-text="currentRoot().output"></code>
@@ -95,29 +160,12 @@
           <button class="btn small" x-show="!currentRoot().output_is_default" @click="setOutput('')">Przywróć domyślny</button>
           <button class="btn small" x-show="currentRoot().output_exists" @click="openInExplorer(currentRoot().output)">Otwórz</button>
         </div>
-      </template>
-      <template x-if="currentRoot() && currentRoot().legacy_staging">
-        <p class="small muted legacy">
-          Pliki zakodowane w v0.2 leżą w <code x-text="currentRoot().legacy_staging"></code>.
-          Możesz je zweryfikować w zakładce Kolejka – przeniesienie ich do folderu docelowego dojdzie w v0.4.
-        </p>
-      </template>
-    </div>
-
-    <!-- postęp skanu -->
-    <template x-if="scan.running">
-      <div class="card progress-card">
-        <div class="row between">
-          <strong x-text="scan.phase === 'listing' ? 'Szukam plików…' : 'Odczytuję nagrania…'"></strong>
-          <button class="btn small" @click="cancelScan()">Przerwij</button>
-        </div>
-        <div class="bar"><div :style="'width:' + scanPct() + '%'"></div></div>
-        <div class="small muted">
-          <span x-text="scan.done + ' / ' + scan.total"></span>
-          <template x-if="scan.reused"><span x-text="' · bez zmian: ' + scan.reused"></span></template>
-          <template x-if="scan.errors"><span class="bad-text" x-text="' · błędy: ' + scan.errors"></span></template>
-          <template x-if="scan.current"><span x-text="' · ' + scan.current"></span></template>
-        </div>
+        <template x-if="currentRoot().legacy_staging">
+          <p class="small muted legacy">
+            Pliki zakodowane w v0.2 leżą w <code x-text="currentRoot().legacy_staging"></code> –
+            „Dokończ archiwum” w zakładce Archiwum docelowe przeniesie je do folderu docelowego.
+          </p>
+        </template>
       </div>
     </template>
 
@@ -171,6 +219,7 @@
             </span>
           </template>
           <span class="muted small crumb-progress" x-text="folderNode() ? progressTitle(folderNode()) : ''"></span>
+          <button class="btn small" @click="archScope = folder; openArchive()">Archiwum tego folderu →</button>
         </div>
         <div class="stats">
           <div class="stat">
@@ -683,20 +732,28 @@
         <div class="card">
           <div class="row between">
             <h2>Archiwum docelowe</h2>
-            <select x-show="roots.length > 1" @change="selectRoot(roots.find(r => r.id == $event.target.value)).then(() => loadArchive())">
-              <template x-for="r in roots" :key="r.id"><option :value="r.id" :selected="r.id === rootId" x-text="r.path"></option></template>
-            </select>
+            <div class="scope-row">
+              <span class="muted small">Zakres:</span>
+              <select x-model="archScope" @change="loadArchive()">
+                <option value="">Cały udział</option>
+                <template x-for="n in treeNodes" :key="n.path">
+                  <option :value="n.path" :selected="n.path === archScope" x-text="'\u00a0\u00a0'.repeat(n.depth) + n.name + ' (' + n.count + ')'"></option>
+                </template>
+              </select>
+            </div>
           </div>
+          <p class="small muted" x-show="archScope">Plan i „Dokończ archiwum” dotyczą tylko folderu
+            <strong x-text="archScope"></strong> – reszta udziału zostaje bez zmian.</p>
           <div class="route-big">
             <div class="side">
               <div class="lbl">Oryginały – nigdy nie są zmieniane</div>
-              <code x-text="arch.root"></code>
+              <code x-text="arch.root + (archScope ? '\\' + archScope.replaceAll('/', '\\') : '')"></code>
               <div class="muted small" x-text="arch.total + ' nagrań · ' + fmtBytes(arch.source_size)"></div>
             </div>
             <div class="arrow">→</div>
             <div class="side dest">
               <div class="lbl">Kompletne archiwum</div>
-              <code x-text="arch.output"></code>
+              <code x-text="arch.output + (archScope ? '\\' + archScope.replaceAll('/', '\\') : '')"></code>
               <div class="muted small" x-text="arch.done + ' gotowych · ' + fmtBytes(arch.archive_size_now) + ' teraz, docelowo ok. ' + fmtBytes(arch.archive_size_projected)"></div>
               <div class="row">
                 <button class="btn small" x-show="arch.output_exists" @click="openInExplorer(arch.output)">Otwórz</button>
@@ -762,7 +819,7 @@
           </template>
           <div class="row" style="margin-top: 14px">
             <button class="btn primary" @click="completeArchive()" :disabled="!completeWork()">Dokończ archiwum</button>
-            <a class="btn" :href="'/api/archive/' + rootId + '/report.csv'">Pobierz raport CSV</a>
+            <a class="btn" :href="'/api/archive/' + rootId + '/report.csv?folder=' + encodeURIComponent(archScope)">Pobierz raport CSV</a>
             <button class="btn" @click="writeReport()" :disabled="!arch.output_exists">Zapisz raport w folderze docelowym</button>
           </div>
           <p class="small muted" style="margin-top: 10px">
@@ -852,6 +909,43 @@
         </div>
       </div>
     </template>
+    <div class="card backups-card">
+      <div class="row between">
+        <div>
+          <h2>Kopie zapasowe</h2>
+          <p class="muted small">Cały stan aplikacji – udziały, wyniki skanów, kolejka i ustawienia – jest w pliku
+            <code x-text="backups.database"></code>. Kopie trafiają do <code x-text="backups.folder"></code>:
+            przy starcie, co 6 godzin i na żądanie (10 ostatnich automatycznych + wszystkie ręczne).</p>
+        </div>
+        <div class="row">
+          <button class="btn" @click="openInExplorer(backups.folder)" x-show="backups.backups.length">Otwórz folder</button>
+          <button class="btn primary" @click="createBackup()">Utwórz kopię teraz</button>
+        </div>
+      </div>
+      <template x-if="backups.pending_restore">
+        <div class="banner warn power">
+          <div><strong>Przywracanie zaplanowane.</strong> Zamknij czarne okno aplikacji i uruchom <code>start.bat</code> –
+            stan zostanie podmieniony przy starcie (obecny zostanie najpierw zapisany jako kopia).</div>
+          <button class="btn" @click="cancelRestore()">Anuluj</button>
+        </div>
+      </template>
+      <template x-if="backups.backups.length">
+        <table class="enc backups">
+          <thead><tr><th>Kiedy</th><th>Rodzaj</th><th class="num">Rozmiar</th><th></th></tr></thead>
+          <tbody>
+            <template x-for="b in backups.backups" :key="b.name">
+              <tr>
+                <td x-text="new Date(b.created * 1000).toLocaleString('pl-PL')"></td>
+                <td class="muted" x-text="b.reason_label"></td>
+                <td class="num" x-text="fmtBytes(b.size)"></td>
+                <td class="actions"><button class="btn small" @click="restoreBackup(b)" :disabled="backups.pending_restore">Przywróć…</button></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </template>
+      <p class="small muted" x-show="!backups.backups.length">Jeszcze nie ma żadnej kopii – pierwsza powstanie przy starcie aplikacji.</p>
+    </div>
   </section>
 </main>
 </body>

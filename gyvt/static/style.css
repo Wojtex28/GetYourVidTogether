@@ -395,3 +395,32 @@ tr.grp-pending .icon { color: var(--muted); }
 .crumb-progress { margin-left: 10px; }
 
 .warn-text { color: var(--warn); }
+
+/* ------------------------------------------------------------ v0.6: udziały, zakres, kopie */
+.topbar { flex-wrap: wrap; }
+.share-switch { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.share-switch select { max-width: 380px; padding: 6px 10px; font-size: .88rem; }
+.shares-intro { margin: 4px 0 14px; }
+.shares-intro h2 { margin-bottom: 4px; }
+.shares-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 16px; align-items: start; }
+.shares-grid .card { margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.card.share.active { border-color: var(--accent-2); box-shadow: inset 0 0 0 1px rgba(91,124,240,.35); }
+.card.share.complete { border-color: rgba(62,207,142,.45); }
+.share-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.share-path { background: none; padding: 0; font-size: 1rem; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.share-bar { display: flex; height: 8px; background: var(--bg); border-radius: 99px; overflow: hidden; }
+.share-bar .ok { background: var(--ok); }
+.share-bar .q { background: var(--accent-2); }
+.share-stats { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.share-dest { color: var(--muted); overflow-wrap: anywhere; }
+.share-actions { margin-top: 4px; }
+.card.share.add { border-style: dashed; }
+.card.share.add .path { min-width: 0; }
+.share-head .lbl { color: var(--muted); font-size: .75rem; text-transform: uppercase; letter-spacing: .05em; }
+.share-head h2 { margin: 2px 0; overflow-wrap: anywhere; }
+.share-title { min-width: 0; }
+.scope-row { display: flex; align-items: center; gap: 8px; }
+.scope-row select { max-width: 420px; }
+.backups-card { margin-top: 16px; }
+table.backups td, table.backups th { padding: 8px 10px; }
+table.backups .actions { text-align: right; }

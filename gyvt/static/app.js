@@ -61,6 +61,11 @@ function gyvt() {
     expanded: {},
     openPlan: null,
     arch: null,
+    archScope: "",
+    shares: [],
+    newShare: "",
+    backups: { backups: [] },
+    _sharesTimer: null,
     includePending: false,
     _archTimer: null,
 
@@ -96,7 +101,15 @@ function gyvt() {
         this.meta = await api("GET", "/api/info");
         this.diag = await api("GET", "/api/diagnostics");
         await this.loadRoots();
-        if (this.roots.length) await this.selectRoot(this.roots[0]);
+        let saved = null;
+        try { saved = Number(localStorage.getItem("gyvt.root")); } catch (_) { /* brak localStorage */ }
+        const start = this.roots.find((r) => r.id === saved) || this.roots[0];
+        if (start) await this.selectRoot(start);
+        else this.tab = "shares";
+        this.loadShares();
+        this.loadBackups().then(() => {
+          if (this.backups.restored_message) this.notify(this.backups.restored_message);
+        });
         const s = await api("GET", "/api/scan/status");
         if (s.running) { this.scan = s; this.pollScan(); }
         await this.pollQueue(true);
@@ -141,8 +154,11 @@ function gyvt() {
     },
 
     async selectRoot(r) {
+      if (!r) return;
       this.folder = "";
       this.arch = null;
+      this.archScope = "";
+      try { localStorage.setItem("gyvt.root", String(r.id)); } catch (_) { /* ignoruj */ }
       this.expanded = {};
       this.rootId = r.id;
       this.pathInput = r.path;
@@ -157,6 +173,8 @@ function gyvt() {
         await api("DELETE", "/api/roots/" + r.id);
         if (this.rootId === r.id) { this.rootId = null; this.files = []; }
         await this.loadRoots();
+        if (!this.rootId && this.roots.length) await this.selectRoot(this.roots[0]);
+        await this.loadShares();
       } catch (e) { this.notify(e.message, "bad"); }
     },
 
@@ -189,6 +207,7 @@ function gyvt() {
         await this.loadRoots();
         const r = this.roots.find((x) => x.id === this.scan.root_id);
         if (r) await this.selectRoot(r);
+        this.loadShares();
         if (this.scan.message) this.notify(this.scan.message, "bad");
         else if (this.scan.cancelled) this.notify("Skan przerwany – zapisane wyniki zostają.", "warn");
         else this.notify(`Skan zakończony: ${this.scan.total} plików` +
@@ -390,6 +409,10 @@ function gyvt() {
         clearTimeout(this._archTimer);
         this._archTimer = setTimeout(() => this.loadArchive(), 1500);
       }
+      if ((changed === null || (changed && changed.length)) && this.tab === "shares") {
+        clearTimeout(this._sharesTimer);
+        this._sharesTimer = setTimeout(() => this.loadShares(), 1500);
+      }
     },
 
     // ---------------------------------------------------------------- archiwum docelowe
@@ -399,8 +422,67 @@ function gyvt() {
     },
     async loadArchive() {
       if (!this.rootId) return;
-      try { this.arch = await api("GET", "/api/archive/" + this.rootId); }
+      try {
+        this.arch = await api("GET", `/api/archive/${this.rootId}?folder=` + encodeURIComponent(this.archScope || ""));
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+
+    // ---------------------------------------------------------------- udziały
+    async loadShares() {
+      try { this.shares = await api("GET", "/api/shares"); } catch (_) { /* spróbuj później */ }
+    },
+    async openShares() {
+      this.tab = "shares";
+      await this.loadShares();
+    },
+    async switchShare(id) {
+      const r = this.roots.find((x) => x.id === id);
+      if (!r) return;
+      await this.selectRoot(r);
+      if (this.tab === "archive") await this.loadArchive();
+    },
+    async openShare(s, tab) {
+      await this.switchShare(s.id);
+      if (tab === "archive") await this.openArchive();
+      else this.tab = tab;
+    },
+    addShare() {
+      if (!this.newShare.trim() || this.scan.running) return;
+      this.pathInput = this.newShare.trim();
+      this.newShare = "";
+      this.startScan();
+    },
+    async pickNewShare() {
+      this.picking = true;
+      try {
+        const r = await api("POST", "/api/pick-folder?initial=" + encodeURIComponent(this.newShare || ""));
+        if (r.path) this.newShare = r.path;
+      } catch (e) { this.notify(e.message, "bad"); }
+      finally { this.picking = false; }
+    },
+    rescanShare(s) {
+      if (!s || this.scan.running) return;
+      this.pathInput = s.path;
+      this.startScan();
+    },
+
+    // ---------------------------------------------------------------- kopie zapasowe
+    async loadBackups() {
+      try { this.backups = await api("GET", "/api/backups"); } catch (_) { /* ignoruj */ }
+    },
+    async createBackup() {
+      try { const b = await api("POST", "/api/backups"); await this.loadBackups(); this.notify("Utworzono kopię: " + b.name); }
       catch (e) { this.notify(e.message, "bad"); }
+    },
+    async restoreBackup(b) {
+      if (!confirm(`Przywrócić stan aplikacji z ${new Date(b.created * 1000).toLocaleString("pl-PL")}?\n\n` +
+                   "Zmiany po tej chwili (skany, kolejka, ustawienia) zostaną zastąpione. Obecny stan zostanie najpierw " +
+                   "zapisany jako osobna kopia. Pliki na dysku nie są ruszane.")) return;
+      try { await api("POST", `/api/backups/${encodeURIComponent(b.name)}/restore`); await this.loadBackups(); }
+      catch (e) { this.notify(e.message, "bad"); }
+    },
+    async cancelRestore() {
+      try { await api("POST", "/api/backups/cancel-restore"); await this.loadBackups(); } catch (e) { this.notify(e.message, "bad"); }
     },
     archIds(state) {
       if (!this.arch) return [];
@@ -429,7 +511,8 @@ function gyvt() {
     },
     async completeArchive() {
       try {
-        const r = await api("POST", `/api/archive/${this.rootId}/complete`, { include_pending: this.includePending });
+        const r = await api("POST", `/api/archive/${this.rootId}/complete`,
+                            { include_pending: this.includePending, folder: this.archScope || "" });
         const added = r.copy + r.move + r.verify;
         if (added && !this.queue.running) await api("POST", "/api/queue/start");
         await this.pollQueue();
@@ -644,6 +727,7 @@ function gyvt() {
     // ---------------------------------------------------------------- diagnostyka
     openDiag() {
       this.tab = "diag";
+      this.loadBackups();
       if (!this.diag.result && !this.diag.running) this.runDiag();
     },
 
