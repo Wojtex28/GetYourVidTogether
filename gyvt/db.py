@@ -119,6 +119,7 @@ LIST_COLUMNS = (
     "f.sample_est_size, f.sample_fps, f.sample_at, f.sample_encoder, f.sample_quality, "
     "j.id AS job_id, j.status AS job_status, j.output_path AS job_output, j.out_size AS job_out_size, "
     "j.error AS job_error, j.verify_status, j.verify_error, j.container AS job_container, "
+    "j.notes_json AS job_notes_json, "
     "s.status AS sample_status, "
     "c.kind AS archive_kind, c.status AS archive_status, c.output_path AS archive_output, c.error AS archive_error"
 )
@@ -238,6 +239,7 @@ class Database:
             d["selected"] = bool(d["selected"])
             d["probe_ok"] = bool(d["probe_ok"])
             d["status"] = d["job_status"] or "scanned"
+            d["job_notes"] = json.loads(d.pop("job_notes_json") or "[]")
             out.append(d)
         return out
 

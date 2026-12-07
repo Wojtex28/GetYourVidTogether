@@ -372,6 +372,11 @@ def queue_stop_current():
     return encode_queue.status()
 
 
+@app.post("/api/queue/retry-failed")
+def queue_retry_failed():
+    return {"retried": encode_queue.retry_failed()}
+
+
 @app.post("/api/queue/clear")
 def queue_clear():
     return {"removed": db.clear_finished()}

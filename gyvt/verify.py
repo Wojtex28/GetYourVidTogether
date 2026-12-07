@@ -100,6 +100,30 @@ TIMESTAMP_NOISE = ("non monotonically increasing dts", "non monotonous dts", "no
                    "queue input is backward in time", "past duration")
 
 
+AUDIO_DECODERS = ("aac", "mp3", "mp3float", "opus", "libopus", "ac3", "eac3", "flac", "alac", "vorbis", "mp2",
+                  "pcm_s16le", "pcm_s24le", "truehd", "dts", "dca")
+
+
+def split_decode_errors(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Dzieli błędy dekodowania na (audio, reszta). Audio jest kopiowane 1:1 z oryginału, więc
+    jego błędy mogą być odziedziczone – sprawdzamy je osobno, porównując z oryginałem."""
+    audio, other = [], []
+    for line in lines:
+        low = line.strip().lower()
+        if not low or any(n in low for n in TIMESTAMP_NOISE):
+            continue
+        is_audio = "aist#" in low or any(low.startswith(f"[{c} @") or f"dec:{c} @" in low or f"/{c} @" in low
+                                         for c in AUDIO_DECODERS)
+        (audio if is_audio else other).append(line)
+    return audio, other
+
+
+def source_audio_command(ffmpeg: str, path: str) -> list[str]:
+    """Dekodowanie samego audio oryginału – żeby sprawdzić, czy błędy były tam już wcześniej."""
+    return [ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-i", path, "-map", "0:a?", "-vn",
+            "-f", "null", "-", "-progress", "pipe:1", "-nostats"]
+
+
 def summarize_decode_errors(lines: list[str]) -> str | None:
     """ffmpeg z -v error wypisuje wyłącznie błędy – poza szumem o znacznikach czasu każda linia to problem."""
     # "[NULL @ 0x55a4…] Błąd" → "Błąd" – adres w pamięci nic nie mówi

@@ -458,6 +458,7 @@ function gyvt() {
       if (c.kind === "sample") return "PRÓBKA";
       if (c.kind === "copy") return "KOPIOWANIE";
       if (c.kind === "move") return "PRZENOSZENIE";
+      if (c.phase === "verify-source") return "SPRAWDZAM AUDIO ORYGINAŁU";
       return c.phase === "verify" ? "WERYFIKACJA" : "KODOWANIE";
     },
 
@@ -546,6 +547,14 @@ function gyvt() {
       } catch (e) { this.notify(e.message, "bad"); }
     },
 
+    async retryFailed() {
+      try {
+        const r = await api("POST", "/api/queue/retry-failed");
+        await this.pollQueue();
+        this.notify(`Ponownie w kolejce: ${r.retried}` + (this.queue.running ? "" : ". Kliknij Start."));
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+
     async clearFinished() {
       try { await api("POST", "/api/queue/clear"); await this.pollQueue(); }
       catch (e) { this.notify(e.message, "bad"); }
@@ -580,7 +589,7 @@ function gyvt() {
     _live(fileId) {
       const c = (this.queue.currents || []).find((x) => x.file_id === fileId && x.kind !== "sample");
       if (!c || ["copy", "move"].includes(c.kind)) return null;
-      return `${c.phase === "verify" ? "Weryfikacja" : "Kodowanie"} ${Math.floor((c.progress || 0) * 100)}%`;
+      return `${(c.phase || "").startsWith("verify") ? "Weryfikacja" : "Kodowanie"} ${Math.floor((c.progress || 0) * 100)}%`;
     },
     jobLabel(f) {
       const live = this._live(f.id);
@@ -603,7 +612,7 @@ function gyvt() {
         const c = (this.queue.currents || []).find((x) => x.job_id === j.id);
         if (!c) return "Start…";
         const what = { sample: "Próbka", copy: "Kopiowanie", move: "Przenoszenie" }[j.kind] ||
-          (c.phase === "verify" ? "Weryfikacja" : "Kodowanie");
+          ((c.phase || "").startsWith("verify") ? "Weryfikacja" : "Kodowanie");
         return `${what} ${Math.floor((c.progress || 0) * 100)}%`;
       }
       if (j.status === "done") {

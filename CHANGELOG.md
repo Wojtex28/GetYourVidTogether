@@ -1,5 +1,16 @@
 # Zmiany
 
+## v0.5.5 – 2026-12-07
+
+- Poprawka: część klipów ShadowPlay ma **uszkodzone fragmenty dźwięku już w oryginale** (błędy AAC typu
+  „Input buffer exhausted before END element”, „Number of bands exceeds limit”). Audio jest kopiowane 1:1,
+  więc wynik miał te same błędy i weryfikacja go odrzucała. Teraz weryfikacja rozdziela błędy obrazu i dźwięku:
+  - błąd obrazu → odrzucenie (jak dotąd),
+  - błąd dźwięku → sprawdzenie audio oryginału; jeśli oryginał ma te same uszkodzenia, plik przechodzi
+    z uwagą „Oryginał ma uszkodzone fragmenty dźwięku … skopiowane bez zmian”; jeśli oryginał jest czysty
+    (czyli uszkodzenie powstało u nas) – odrzucenie.
+- Przycisk **Ponów wszystkie nieudane** w Kolejce.
+
 ## v0.5.4 – 2026-12-06
 
 Dokładniejsze drzewo folderów w Nagraniach:

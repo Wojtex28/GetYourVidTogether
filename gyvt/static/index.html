@@ -380,6 +380,9 @@
                         (<span x-text="'−' + Math.round((1 - openFile().job_out_size / openFile().size) * 100) + '%'"></span>)
                       </p>
                       <p class="small bad-text" x-show="openFile().verify_error" x-text="openFile().verify_error"></p>
+                      <template x-for="n in (openFile().job_notes || [])">
+                        <p class="small muted" x-text="n"></p>
+                      </template>
                       <p class="small muted path" x-text="openFile().job_output"></p>
                       <div class="row">
                         <button class="btn small" @click="openFileExternally(openFile().job_output)">▶ Odtwórz</button>
@@ -607,7 +610,9 @@
       <div class="row between">
         <h3>Zadania</h3>
         <div class="row">
-          <button class="btn small" @click="tab = 'library'">+ Dodaj z Archiwum</button>
+          <button class="btn small" @click="tab = 'library'">+ Dodaj z Nagrań</button>
+          <button class="btn small" x-show="queueStats().failed" @click="retryFailed()"
+                  x-text="'Ponów wszystkie nieudane (' + queueStats().failed + ')'"></button>
           <button class="btn small" @click="clearFinished()" x-show="(queue.jobs || []).some(j => ['failed','cancelled'].includes(j.status) || (j.kind !== 'encode' && j.status === 'done'))">Wyczyść błędy, próbki i weryfikacje</button>
         </div>
       </div>
@@ -632,6 +637,9 @@
                   <td>
                     <span class="pill" :class="jobRowClass(j)" x-text="jobStatusLabel(j)"></span>
                     <div class="small bad-text err" x-show="j.error" x-text="j.error"></div>
+                    <template x-for="n in (j.notes || []).filter(n => n.startsWith('Oryginał ma uszkodzone'))">
+                      <div class="small warn-text err" x-text="n"></div>
+                    </template>
                   </td>
                   <td class="small muted" x-text="j.encoder ? j.encoder + ' · ' + qualityLabel(j.quality) : '—'"></td>
                   <td class="num" x-text="fmtBytes(j.source_size)"></td>

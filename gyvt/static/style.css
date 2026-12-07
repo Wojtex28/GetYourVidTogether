@@ -393,3 +393,5 @@ tr.grp-pending .icon { color: var(--muted); }
 .crumb-seg:hover { color: var(--text); background: var(--panel-2); }
 .crumb-seg.last { color: var(--text); font-weight: 600; }
 .crumb-progress { margin-left: 10px; }
+
+.warn-text { color: var(--warn); }
