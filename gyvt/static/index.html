@@ -119,6 +119,19 @@
             </div>
             <button class="btn small primary" @click="openFinish(s)" :disabled="!s.available || s.complete">Dokończ archiwum…</button>
           </div>
+          <div class="share-finish check-row">
+            <div class="small">
+              <template x-if="!s.validated_at"><span class="muted">Archiwum jeszcze nie było sprawdzane</span></template>
+              <template x-if="s.validated_at">
+                <span>
+                  <span :class="s.validated_ok ? 'ok-text' : 'warn-text'"
+                        x-text="s.validated_ok ? '✓ Sprawdzone – wszystko na miejscu' : '! Sprawdzone – ' + s.validated_issues + ' do wyjaśnienia'"></span>
+                  <span class="muted" x-text="' · ' + new Date(s.validated_at * 1000).toLocaleString('pl-PL', {dateStyle: 'short', timeStyle: 'short'})"></span>
+                </span>
+              </template>
+            </div>
+            <button class="btn small" @click="openCheck(s)" :disabled="!s.available">Sprawdź archiwum…</button>
+          </div>
           <div class="row share-actions">
             <button class="btn small" @click="openShare(s, 'library')">Nagrania</button>
             <button class="btn small" @click="openShare(s, 'archive')">Archiwum docelowe</button>
@@ -911,6 +924,140 @@
           <button class="btn" @click="closeFinish()">Anuluj</button>
           <button class="btn primary" @click="confirmFinish()" :disabled="!finish.data || !finishCount() || finish.busy"
                   x-text="finishCount() ? 'Dodaj do kolejki (' + finishCount() + ')' : 'Dodaj do kolejki'"></button>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <!-- ===================================================== OKNO: SPRAWDŹ ARCHIWUM -->
+  <template x-if="check.open">
+    <div class="modal-back" @click.self="closeCheck()" @keydown.escape.window="closeCheck()">
+      <div class="modal">
+        <div class="modal-head">
+          <div>
+            <div class="lbl">Sprawdź archiwum udziału</div>
+            <h2 x-text="check.path"></h2>
+          </div>
+          <button class="btn small ghost" @click="closeCheck()" title="Zamknij">✕</button>
+        </div>
+
+        <div class="modal-body">
+          <!-- trwa -->
+          <template x-if="checkRunning()">
+            <div>
+              <p x-text="check.status.phase"></p>
+              <div class="bar"><div :style="'width:' + pct(check.status.done, check.status.total) + '%'"></div></div>
+              <p class="small muted" x-text="check.status.done + ' z ' + check.status.total + (check.status.current ? ' · ' + check.status.current : '')"></p>
+            </div>
+          </template>
+
+          <!-- wybór trybu -->
+          <template x-if="!checkRunning()">
+            <div class="check-modes">
+              <label class="check"><input type="radio" value="quick" x-model="check.mode">
+                <span><strong>Szybkie</strong> – czy każde nagranie ma plik w archiwum, czy rozmiar zgadza się co do bajta
+                  i czy data jest jak w oryginale. Kilka sekund.</span></label>
+              <label class="check"><input type="radio" value="deep" x-model="check.mode">
+                <span><strong>Dokładne</strong> – to samo plus odczyt każdego pliku przez ffprobe: długość i ścieżki
+                  audio zgodne z oryginałem. Przy NAS-ie może potrwać kilka–kilkanaście minut.</span></label>
+              <p class="small muted">Sprawdzanie tylko czyta pliki. Nic nie zmienia, dopóki sam nie klikniesz poprawki niżej.</p>
+            </div>
+          </template>
+
+          <template x-if="check.error"><div class="banner bad" x-text="check.error"></div></template>
+
+          <!-- wynik -->
+          <template x-if="check.result && !checkRunning()">
+            <div class="check-result">
+              <div class="banner" :class="check.result.ok_all ? 'ok' : 'warn'">
+                <strong x-text="check.result.ok_all ? 'Wszystko na miejscu.' : 'Są rzeczy do wyjaśnienia.'"></strong>
+                <span x-text="' ' + check.result.ok + ' z ' + check.result.total + ' nagrań jest w archiwum i się zgadza. Sprawdzono ' +
+                  new Date(check.result.checked_at * 1000).toLocaleString('pl-PL') + (check.result.deep ? ' (dokładnie).' : ' (szybko).')"></span>
+              </div>
+
+              <template x-if="checkGroup('renamed').length">
+                <div class="fin-group">
+                  <div class="fin-title row between">
+                    <strong x-text="'Znalezione pod inną nazwą: ' + checkGroup('renamed').length"></strong>
+                    <button class="btn small primary" @click="checkRelink()">Przyjmij nowe nazwy</button>
+                  </div>
+                  <p class="small muted">Wynik nie leży pod nazwą zapisaną w aplikacji, ale w folderze docelowym jest plik o identycznym
+                    rozmiarze (co do bajta). „Przyjmij nowe nazwy” zmienia tylko zapis w aplikacji – pliki zostają, jak są.</p>
+                  <ul class="fin-list">
+                    <template x-for="it in checkGroup('renamed')" :key="it.file_id">
+                      <li class="two-line"><span class="fin-name"><span class="muted" x-text="baseName(it.target)"></span> → <span x-text="baseName(it.candidate)"></span></span>
+                        <span class="muted small" x-text="it.rel_path"></span></li>
+                    </template>
+                  </ul>
+                </div>
+              </template>
+
+              <template x-if="checkGroup('not_in_archive').length">
+                <div class="fin-group">
+                  <div class="fin-title row between">
+                    <strong x-text="'Jeszcze nie ma w archiwum: ' + checkGroup('not_in_archive').length"></strong>
+                    <button class="btn small" @click="checkToFinish()">Dokończ archiwum…</button>
+                  </div>
+                  <ul class="fin-list">
+                    <template x-for="it in checkGroup('not_in_archive')" :key="it.file_id">
+                      <li><span class="fin-name" x-text="it.rel_path"></span><span class="muted small" x-text="it.detail"></span></li>
+                    </template>
+                  </ul>
+                </div>
+              </template>
+
+              <template x-if="checkGroup('broken').length">
+                <div class="fin-group bad">
+                  <div class="fin-title row between">
+                    <strong x-text="'Problemy z plikami w archiwum: ' + checkGroup('broken').length"></strong>
+                    <button class="btn small" @click="checkReencode()" x-show="checkGroup('broken').some(p => p.job_kind === 'encode')">Koduj ponownie</button>
+                  </div>
+                  <ul class="fin-list">
+                    <template x-for="it in checkGroup('broken')" :key="it.file_id">
+                      <li class="two-line"><span class="fin-name" x-text="it.rel_path"></span>
+                        <span class="small"><span class="bad-text" x-text="it.label"></span> <span class="muted" x-text="'– ' + it.detail"></span></span></li>
+                    </template>
+                  </ul>
+                </div>
+              </template>
+
+              <template x-if="check.result.dates.length">
+                <div class="fin-group">
+                  <div class="fin-title row between">
+                    <strong x-text="'Inna data niż oryginał: ' + check.result.dates.length"></strong>
+                    <button class="btn small" @click="checkFixDates()">Popraw daty</button>
+                  </div>
+                  <p class="small muted">Ustawia datę modyfikacji (i utworzenia) pliku w archiwum taką jak w oryginale.</p>
+                  <ul class="fin-list">
+                    <template x-for="it in check.result.dates" :key="it.file_id">
+                      <li class="two-line"><span class="fin-name" x-text="it.rel_path"></span><span class="muted small" x-text="it.detail"></span></li>
+                    </template>
+                  </ul>
+                </div>
+              </template>
+
+              <template x-if="checkExtras().length">
+                <div class="fin-group">
+                  <div class="fin-title"><strong x-text="'Inne pliki w folderze docelowym: ' + checkExtras().length"></strong></div>
+                  <p class="small muted">Aplikacja ich nie zna – nic z nimi nie robi. Pliki <code>.gyvt-part</code> to pozostałości po
+                    przerwanym kodowaniu i można je usunąć ręcznie.</p>
+                  <ul class="fin-list">
+                    <template x-for="e in checkExtras()" :key="e.path">
+                      <li><span class="fin-name" x-text="e.rel_path"></span>
+                        <span class="muted small" x-text="(e.kind === 'part' ? 'pozostałość · ' : '') + fmtBytes(e.size)"></span></li>
+                    </template>
+                  </ul>
+                </div>
+              </template>
+            </div>
+          </template>
+        </div>
+
+        <div class="modal-foot">
+          <button class="btn" x-show="checkRunning()" @click="cancelCheck()">Przerwij</button>
+          <button class="btn" x-show="!checkRunning()" @click="closeCheck()">Zamknij</button>
+          <button class="btn primary" x-show="!checkRunning()" @click="startCheck()"
+                  x-text="check.result ? 'Sprawdź ponownie' : 'Sprawdź'"></button>
         </div>
       </div>
     </div>

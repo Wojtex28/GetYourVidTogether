@@ -474,3 +474,15 @@ table.backups .actions { text-align: right; }
 .fin-list li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 12px; padding: 3px 0; border-top: 1px solid rgba(255,255,255,.04); }
 .fin-name { overflow-wrap: anywhere; }
 .fin-group .check { margin: 0; align-items: flex-start; }
+
+/* ---- Sprawdź archiwum (v0.7) */
+.share-finish.check-row { background: transparent; }
+.check-modes { display: flex; flex-direction: column; gap: 8px; }
+.check-modes .check { margin: 0; align-items: flex-start; }
+.check-result { display: flex; flex-direction: column; gap: 12px; }
+.fin-group.bad { border-color: rgba(255,107,107,.35); }
+.fin-group .fin-title.row { flex-wrap: nowrap; }
+.fin-group p { margin: 6px 0 0; }
+.fin-list li.two-line { grid-template-columns: 1fr; gap: 2px; padding: 5px 0; }
+.modal .bar { height: 8px; border-radius: 4px; background: var(--panel-2); overflow: hidden; margin: 8px 0; }
+.modal .bar > div { height: 100%; background: var(--accent); transition: width .3s; }

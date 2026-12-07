@@ -1,5 +1,18 @@
 # Zmiany
 
+## v0.7.0 – 2026-12-07
+
+- **Sprawdź archiwum** – nowy przycisk na karcie każdego udziału. Dla każdego nagrania sprawdza, czy jest w folderze
+  docelowym, czy rozmiar zgadza się co do bajta (z zapisanym po kodowaniu / z oryginałem przy kopii) i czy data jest
+  jak w oryginale. Tryb **dokładny** dodatkowo czyta każdy plik przez ffprobe (długość, ścieżki audio, napisy).
+  Przegląda też folder docelowy: pliki, których aplikacja nie zna, i pozostałości `.gyvt-part`.
+- **Znalezione pod inną nazwą**: brakujący wynik + nieznany plik o identycznym rozmiarze → „Przyjmij nowe nazwy”
+  (zmienia tylko zapis w aplikacji, bez ponownego kodowania).
+- **Popraw daty** dla plików w archiwum z inną datą niż oryginał; **Koduj ponownie** dla uszkodzonych wyników;
+  przejście do „Dokończ archiwum…” dla nagrań, których jeszcze nie ma w archiwum.
+- Karta udziału pokazuje wynik ostatniego sprawdzenia („✓ Sprawdzone – wszystko na miejscu” albo liczbę spraw
+  do wyjaśnienia).
+
 ## v0.6.2 – 2026-12-07
 
 - **„Dokończ archiwum” na karcie udziału.** Każda karta w zakładce Udziały pokazuje, ile nagrań czeka na skopiowanie

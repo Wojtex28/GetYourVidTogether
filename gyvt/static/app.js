@@ -61,6 +61,7 @@ function gyvt() {
     expanded: {},
     openPlan: null,
     arch: null,
+    check: { open: false, rootId: null, path: "", mode: "quick", status: null, result: null, error: "" },
     finish: { open: false, rootId: null, path: "", data: null, error: "", includePending: false, startQueue: true, busy: false },
     shares: [],
     newShare: "",
@@ -504,6 +505,94 @@ function gyvt() {
       return "Nic do zrobienia automatycznie – sprawdź pozycje oznaczone „!” powyżej.";
     },
 
+    // ---------------------------------------------------------------- okno „Sprawdź archiwum”
+    async openCheck(share) {
+      if (!share) return;
+      this.check = { open: true, rootId: share.id, path: share.path, mode: "quick", status: null, result: null, error: "" };
+      try {
+        const st = await api("GET", "/api/validate/status");
+        if (st.running) { this.check.status = st; if (st.root_id !== share.id) this.check.error = `Trwa sprawdzanie udziału ${st.root}.`; this.pollCheck(); }
+        const r = await api("GET", `/api/shares/${share.id}/validation`);
+        this.check.result = r.result;
+        if (r.result) this.check.mode = r.result.deep ? "deep" : "quick";
+      } catch (e) { this.check.error = e.message; }
+    },
+    closeCheck() { this.check.open = false; },
+    checkRunning() { return !!(this.check.status && this.check.status.running); },
+    async startCheck() {
+      this.check.error = "";
+      try {
+        this.check.status = await api("POST", `/api/shares/${this.check.rootId}/validate`, { deep: this.check.mode === "deep" });
+        this.pollCheck();
+      } catch (e) { this.check.error = e.message; }
+    },
+    async cancelCheck() { try { await api("POST", "/api/validate/cancel"); } catch (_) { /* ignoruj */ } },
+    pollCheck() {
+      clearTimeout(this._checkTimer);
+      const tick = async () => {
+        try { this.check.status = await api("GET", "/api/validate/status"); } catch (_) { /* spróbuj ponownie */ }
+        if (this.check.status && this.check.status.running) { this._checkTimer = setTimeout(tick, 600); return; }
+        const st = this.check.status || {};
+        if (st.error) this.check.error = "Sprawdzanie nie powiodło się: " + st.error;
+        if (st.root_id === this.check.rootId && !st.cancelled) {
+          const r = await api("GET", `/api/shares/${this.check.rootId}/validation`);
+          this.check.result = r.result;
+        }
+        this.loadShares();
+      };
+      this._checkTimer = setTimeout(tick, 400);
+    },
+    checkGroup(name) {
+      const pr = (this.check.result && this.check.result.problems) || [];
+      if (name === "renamed") return pr.filter((p) => p.candidate);
+      if (name === "not_in_archive") return pr.filter((p) => p.kind === "not_in_archive");
+      return pr.filter((p) => !p.candidate && p.kind !== "not_in_archive");
+    },
+    checkExtras() {
+      return ((this.check.result && this.check.result.extras) || []).filter((e) => !e.matched_file_id);
+    },
+    baseName(p) { return (p || "").split(/[\\/]/).pop(); },
+    async checkRelink() {
+      const ids = this.checkGroup("renamed").map((p) => p.file_id);
+      try {
+        const r = await api("POST", `/api/shares/${this.check.rootId}/validation/relink`, { file_ids: ids });
+        this.check.result = r.result;
+        this.notify(`Przyjęto nowe nazwy: ${r.relinked}.`);
+        await this.afterCheckFix();
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+    async checkFixDates() {
+      const ids = this.check.result.dates.map((d) => d.file_id);
+      try {
+        const r = await api("POST", `/api/shares/${this.check.rootId}/validation/fix-dates`, { file_ids: ids });
+        this.check.result = r.result;
+        this.notify(`Poprawiono daty: ${r.fixed}.`);
+        await this.afterCheckFix();
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+    async checkReencode() {
+      const ids = this.checkGroup("broken").filter((p) => p.job_kind === "encode").map((p) => p.file_id);
+      if (!ids.length) { this.notify("To są kopie bez zmian – usuń je ręcznie z folderu docelowego i użyj „Dokończ archiwum…”.", "warn"); return; }
+      if (!confirm(`Dodać ${ids.length} nagrań do kolejki kompresji jeszcze raz?\n\nOryginały nie są ruszane. Po kodowaniu uruchom sprawdzanie ponownie.`)) return;
+      try {
+        const r = await api("POST", "/api/queue/add", { file_ids: ids, kind: "encode", force: true });
+        this.notify(`Dodano do kolejki: ${r.added}. Kolejkę uruchamiasz w zakładce Kolejka.`);
+        await this.pollQueue();
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+    async checkToFinish() {
+      const s = this.shares.find((x) => x.id === this.check.rootId);
+      this.closeCheck();
+      if (s) await this.openFinish(s);
+    },
+    async afterCheckFix() {
+      await this.loadShares();
+      if (this.rootId === this.check.rootId) {
+        this.files = await api("GET", "/api/files?root_id=" + this.rootId);
+        if (this.tab === "archive") await this.loadArchive();
+      }
+    },
+
     // ---------------------------------------------------------------- okno „Dokończ archiwum” (zawsze cały udział)
     async openFinish(share) {
       if (!share) return;
@@ -768,6 +857,9 @@ function gyvt() {
 
     // ---------------------------------------------------------------- formatowanie
     recLabel(r) { return REC_LABELS[r] || "—"; },
+    checkExtras() {
+      return ((this.check.result && this.check.result.extras) || []).filter((e) => !e.matched_file_id);
+    },
     baseName(p) { const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")); return p.slice(i + 1); },
     dirName(p) { const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")); return i > 0 ? p.slice(0, i) : ""; },
     shortPath(p) { return p.length > 42 ? "…" + p.slice(-40) : p; },

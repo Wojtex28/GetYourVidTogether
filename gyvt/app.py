@@ -17,11 +17,12 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, analyzer, archive, backup, calibration
+from . import __version__, analyzer, archive, backup, calibration, validate
 from .config import DATA_DIR, load_config
 from .db import Database
 from .diagnostics import Diagnostics
 from .encode_queue import EncodeQueue
+from .ffmpeg import find_binaries
 from .filetimes import copy_times
 from .encoding import STAGING_DIR_NAME, default_output_dir, is_inside, resolve_output_dir, same_file
 from .scanner import Scanner
@@ -36,6 +37,7 @@ backup.start_scheduler()
 scanner = Scanner(db, cfg)
 diagnostics = Diagnostics(cfg, DATA_DIR / "diagnostics.json")
 encode_queue = EncodeQueue(db, cfg, diagnostics, SAMPLES_DIR)
+validator = validate.ShareValidator(db, lambda: find_binaries(cfg).ffprobe)
 
 _calib_lock = threading.Lock()
 _calib_counter = {"n": 0}
@@ -129,6 +131,14 @@ class CompleteRequest(BaseModel):
     include_pending: bool = False  # pliki jeszcze nieskompresowane: skopiować oryginał zamiast czekać
     folder: str = ""  # podfolder udziału (np. "Nagrania z GDD AC130"), puste = cały udział
     expect_root: str | None = None  # ścieżka udziału widziana w oknie potwierdzenia – zabezpieczenie przed pomyłką
+
+
+class ValidateRequest(BaseModel):
+    deep: bool = False  # dokładne: ffprobe każdego wyniku (długość, ścieżki) – wolniejsze
+
+
+class FileIdsRequest(BaseModel):
+    file_ids: list[int]
 
 
 class OutputRequest(BaseModel):
@@ -450,8 +460,10 @@ def shares():
     """Udziały = zeskanowane foldery, każdy z własnym postępem i folderem docelowym."""
     stats = db.share_stats()
     out = []
+    settings = db.get_settings()
     for r in db.list_roots():
         st = stats.get(r["id"], {})
+        v = settings.get(f"validation:{r['id']}") or {}
         files = int(st.get("files") or 0)
         ready = int(st.get("ready") or 0)
         output = resolve_output_dir(r["path"], r.get("output_dir"))
@@ -460,9 +472,65 @@ def shares():
                     "saved": int(st.get("saved") or 0), "output": output,
                     "to_copy": int(st.get("to_copy") or 0), "pending": int(st.get("pending") or 0),
                     "to_copy_size": int(st.get("to_copy_size") or 0),
+                    "validated_at": v.get("checked_at"), "validated_ok": v.get("ok_all"),
+                    "validated_issues": len(v.get("problems", [])) + len(v.get("dates", [])) if v else 0,
                     "output_exists": os.path.isdir(output), "complete": files > 0 and ready == files,
                     "available": os.path.isdir(r["path"])})
     return out
+
+
+# ------------------------------------------------------------------ sprawdzenie udziału
+@app.post("/api/shares/{root_id}/validate")
+def share_validate(root_id: int, req: ValidateRequest):
+    root = _root_or_404(root_id)
+    if not os.path.isdir(root["path"]):
+        raise HTTPException(400, "Folder udziału nie jest teraz dostępny")
+    try:
+        return validator.start(root, req.deep)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.get("/api/validate/status")
+def validate_status():
+    return validator.status()
+
+
+@app.post("/api/validate/cancel")
+def validate_cancel():
+    validator.cancel()
+    return {"ok": True}
+
+
+@app.get("/api/shares/{root_id}/validation")
+def share_validation(root_id: int):
+    _root_or_404(root_id)
+    return {"result": validator.last(root_id)}
+
+
+@app.post("/api/shares/{root_id}/validation/relink")
+def share_validation_relink(root_id: int, req: FileIdsRequest):
+    """Przyjmuje nowe nazwy plików znalezionych w folderze docelowym (tylko zapis w bazie)."""
+    root = _root_or_404(root_id)
+    result = validator.last(root_id)
+    if not result:
+        raise HTTPException(400, "Najpierw sprawdź udział")
+    n = validate.relink(db, root, result, req.file_ids)
+    validator.save(root_id, result)
+    encode_queue.mark_changed(*req.file_ids)
+    return {"relinked": n, "result": result}
+
+
+@app.post("/api/shares/{root_id}/validation/fix-dates")
+def share_validation_fix_dates(root_id: int, req: FileIdsRequest):
+    """Ustawia daty plików w archiwum jak w oryginałach."""
+    root = _root_or_404(root_id)
+    result = validator.last(root_id)
+    if not result:
+        raise HTTPException(400, "Najpierw sprawdź udział")
+    n = validate.fix_dates(root, result, req.file_ids)
+    validator.save(root_id, result)
+    return {"fixed": n, "result": result}
 
 
 @app.get("/api/archive/{root_id}")
