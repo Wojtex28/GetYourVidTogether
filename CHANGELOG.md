@@ -1,5 +1,15 @@
 # Zmiany
 
+## v0.8.0 – 2026-12-07
+
+- **Archiwum 1:1 z oryginałem.** „Dokończ archiwum…” kopiuje też **pozostałe pliki** (wszystko, co nie jest nagraniem,
+  np. zrzuty ekranu ShadowPlay) i tworzy **brakujące foldery**, także puste. Domyślnie zaznaczone, z pełną listą
+  w oknie potwierdzenia. Kopiują się od razu w tle (postęp na karcie udziału, można przerwać), bez nadpisywania,
+  przez `*.gyvt-part`, z datami jak w oryginale. Pomijane: `Thumbs.db`, `.DS_Store`.
+- **Sprawdź archiwum** obejmuje pozostałe pliki i foldery („Pozostałe pliki: X z Y · foldery: X z Y”).
+- Ostrzeżenie o nowych nagraniach, które pojawiły się w udziale od ostatniego skanu.
+- „Dokończ archiwum…” jest dostępne także wtedy, gdy wszystkie nagrania są już w archiwum.
+
 ## v0.7.0 – 2026-12-07
 
 - **Sprawdź archiwum** – nowy przycisk na karcie każdego udziału. Dla każdego nagrania sprawdza, czy jest w folderze

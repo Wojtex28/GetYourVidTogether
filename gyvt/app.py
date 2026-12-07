@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 import threading
 
-from . import __version__, analyzer, archive, backup, calibration, validate
+from . import __version__, analyzer, archive, backup, calibration, extras, validate
 from .config import DATA_DIR, load_config
 from .db import Database
 from .diagnostics import Diagnostics
@@ -37,7 +37,8 @@ backup.start_scheduler()
 scanner = Scanner(db, cfg)
 diagnostics = Diagnostics(cfg, DATA_DIR / "diagnostics.json")
 encode_queue = EncodeQueue(db, cfg, diagnostics, SAMPLES_DIR)
-validator = validate.ShareValidator(db, lambda: find_binaries(cfg).ffprobe)
+validator = validate.ShareValidator(db, lambda: find_binaries(cfg).ffprobe, cfg)
+extras_copier = extras.ExtrasCopier()
 
 _calib_lock = threading.Lock()
 _calib_counter = {"n": 0}
@@ -131,6 +132,7 @@ class CompleteRequest(BaseModel):
     include_pending: bool = False  # pliki jeszcze nieskompresowane: skopiować oryginał zamiast czekać
     folder: str = ""  # podfolder udziału (np. "Nagrania z GDD AC130"), puste = cały udział
     expect_root: str | None = None  # ścieżka udziału widziana w oknie potwierdzenia – zabezpieczenie przed pomyłką
+    include_extras: bool = False  # pozostałe pliki (nie-wideo) i foldery – kopiowane od razu w tle
 
 
 class ValidateRequest(BaseModel):
@@ -473,7 +475,9 @@ def shares():
                     "to_copy": int(st.get("to_copy") or 0), "pending": int(st.get("pending") or 0),
                     "to_copy_size": int(st.get("to_copy_size") or 0),
                     "validated_at": v.get("checked_at"), "validated_ok": v.get("ok_all"),
-                    "validated_issues": len(v.get("problems", [])) + len(v.get("dates", [])) if v else 0,
+                    "validated_issues": (len(v.get("problems", [])) + len(v.get("dates", []))
+                                         + len((v.get("other") or {}).get("missing", []))
+                                         + len((v.get("other") or {}).get("missing_dirs", []))) if v else 0,
                     "output_exists": os.path.isdir(output), "complete": files > 0 and ready == files,
                     "available": os.path.isdir(r["path"])})
     return out
@@ -558,6 +562,16 @@ def archive_complete(root_id: int, req: CompleteRequest):
         "verify": db.add_jobs(by_state.get("needs_verify", []), "verify")["added"] if by_state.get("needs_verify") else 0,
     }
     encode_queue.notify_added(copy_ids + by_state.get("to_move", []) + by_state.get("needs_verify", []))
+    res["extras"] = 0
+    if req.include_extras:
+        ep = extras.plan(root, db.list_files(root_id), cfg, db.list_roots())
+        if ep["to_copy"] or ep["missing_dirs"]:
+            try:
+                extras_copier.start(root, ep)
+            except RuntimeError as exc:
+                raise HTTPException(409, str(exc))
+            res["extras"] = len(ep["to_copy"])
+            res["extras_dirs"] = len(ep["missing_dirs"])
     return res
 
 
@@ -566,7 +580,21 @@ def archive_preview(root_id: int):
     """Co dokładnie zrobi „Dokończ archiwum” dla całego udziału – lista plików do okna potwierdzenia."""
     root = _root_or_404(root_id)
     files = db.list_files(root_id)
-    return archive.preview(root, files, encode_queue.settings().get("name_suffix") or "")
+    out = archive.preview(root, files, encode_queue.settings().get("name_suffix") or "")
+    out["extras"] = extras.public(extras.plan(root, files, cfg, db.list_roots())) if os.path.isdir(root["path"]) else None
+    out["extras_running"] = extras_copier.status().get("running", False)
+    return out
+
+
+@app.get("/api/extras/status")
+def extras_status():
+    return extras_copier.status()
+
+
+@app.post("/api/extras/cancel")
+def extras_cancel():
+    extras_copier.cancel()
+    return {"ok": True}
 
 
 @app.get("/api/archive/{root_id}/report.csv")
