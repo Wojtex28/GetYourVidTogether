@@ -174,7 +174,7 @@
         <!-- drzewo folderów -->
         <aside class="tree" x-ref="tree" :style="'width:' + treeWidth + 'px'">
           <div class="tree-head">
-            <span>Foldery</span>
+            <span>Foldery <span class="tree-total" x-text="Math.floor(pct(treeAll.ready, treeAll.count)) + '% gotowe'"></span></span>
             <span class="tree-tools">
               <button title="Rozwiń wszystkie foldery" @click="expandAll(true)">rozwiń</button>
               <button title="Zwiń wszystkie foldery" @click="expandAll(false)">zwiń</button>
@@ -182,7 +182,7 @@
           </div>
           <button class="tree-item root" :class="{active: folder === ''}" @click="setFolder('')"
                   :title="currentRoot() ? currentRoot().path : ''">
-            <span class="t-name"><span class="t-icon">▣</span><span x-text="currentRoot() ? currentRoot().path : 'Wszystkie'"></span></span>
+            <span class="t-name"><span class="t-icon">▣</span><span class="t-label" x-text="currentRoot() ? currentRoot().path : 'Wszystkie'"></span></span>
             <span class="t-meta" x-text="progressLabel(treeAll)"></span>
             <span class="t-bar" :title="progressTitle(treeAll)">
               <span class="ok" :style="'width:' + pct(treeAll.ready, treeAll.count) + '%'"></span><span class="q" :style="'width:' + pct(treeAll.queued, treeAll.count) + '%'"></span>

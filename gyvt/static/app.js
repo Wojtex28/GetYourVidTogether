@@ -56,7 +56,7 @@ function gyvt() {
     folder: "",
     treeNodes: [],
     treeAll: { count: 0, ready: 0, queued: 0 },
-    treeWidth: 300,
+    treeWidth: 330,
     _treeMap: new Map(),
     expanded: {},
     openPlan: null,
@@ -301,12 +301,13 @@ function gyvt() {
       return `gotowe ${n.ready} z ${n.count} (${p}%)` + (n.queued ? `, w kolejce/w trakcie ${n.queued}` : "");
     },
     initTreeResize() {
-      try { const w = Number(localStorage.getItem("gyvt.treeWidth")); if (w >= 220 && w <= 700) this.treeWidth = w; } catch (_) { /* brak localStorage */ }
+      // v0.6: panel jest domyślnie szerszy – starsze zapamiętane szerokości poniżej 330 px podnosimy.
+      try { const w = Number(localStorage.getItem("gyvt.treeWidth")); if (w >= 330 && w <= 700) this.treeWidth = w; } catch (_) { /* brak localStorage */ }
       const save = () => {
         const el = this.$refs.tree;
         if (!el) return;
         const w = Math.round(el.getBoundingClientRect().width);
-        if (w >= 220 && w !== this.treeWidth) {
+        if (w >= 260 && w !== this.treeWidth) {
           this.treeWidth = w;
           try { localStorage.setItem("gyvt.treeWidth", String(w)); } catch (_) { /* ignoruj */ }
         }

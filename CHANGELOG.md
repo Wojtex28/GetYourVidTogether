@@ -1,5 +1,11 @@
 # Zmiany
 
+## v0.6.1 – 2026-12-07
+
+- Drzewo folderów: szersze domyślnie (330 px), większe nazwy i grubsze paski, nazwa folderu w pierwszej linii
+  na całą szerokość, a pod nią pasek z liczbami „gotowe/wszystkie · rozmiar” – nic nie wystaje poza ramkę.
+  W nagłówku łączny postęp udziału („92% gotowe”).
+
 ## v0.6.0 – 2026-12-07
 
 - **Udziały**: nowa pierwsza zakładka. Każdy dodany folder z nagraniami to osobny udział z własną kartą –
