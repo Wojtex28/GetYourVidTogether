@@ -14,6 +14,7 @@ poprawka daty = data pliku w folderze docelowym). Oryginałów nic tu nie zmieni
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -176,7 +177,11 @@ class ShareValidator:
                                  "new_videos": []}
         if self.cfg is not None:
             self._set(done=len(files), phase="Sprawdzam pozostałe pliki i foldery…", current="")
-            ep = extras.plan(root, files, self.cfg, self.db.list_roots())
+            closed = json.loads(root.get("closed_json") or "null") if root.get("closed_at") else None
+            if closed is not None:  # zakończony udział: porównujemy z listą z chwili zakończenia
+                ep = extras.plan_from_snapshot(out_dir, closed.get("extras") or {})
+            else:
+                ep = extras.plan(root, files, self.cfg, self.db.list_roots())
             for it in ep["done_items"] + ep["conflicts"]:
                 expected[_key(it["target"])] = -1
             other = {

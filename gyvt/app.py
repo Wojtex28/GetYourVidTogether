@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import logging
 import os
 import subprocess
@@ -26,6 +27,8 @@ from .ffmpeg import find_binaries
 from .filetimes import copy_times
 from .encoding import STAGING_DIR_NAME, default_output_dir, is_inside, resolve_output_dir, same_file
 from .scanner import Scanner
+
+log = logging.getLogger("gyvt.app")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SAMPLES_DIR = DATA_DIR / "samples"
@@ -320,6 +323,10 @@ def files_csv(root_id: int | None = None):
 # ------------------------------------------------------------------ scan
 @app.post("/api/scan")
 def scan(req: ScanRequest):
+    for r in db.list_roots():
+        if r.get("closed_at") and same_file(r["path"], req.path):
+            raise HTTPException(409, "Ten udział jest zakończony – skan usunąłby z pamięci nagrania, których oryginałów "
+                                     "może już nie być. Jeśli naprawdę chcesz, najpierw „Otwórz ponownie” na karcie udziału.")
     try:
         return scanner.start(req.path, req.force)
     except ValueError as exc:
@@ -356,6 +363,8 @@ def queue_status(since: float | None = None):
 def queue_add(req: QueueAddRequest):
     if req.kind not in ("encode", "sample", "verify"):
         raise HTTPException(400, "Nieznany rodzaj zadania")
+    if db.closed_file_ids(req.file_ids):
+        raise HTTPException(409, "Część nagrań należy do zakończonego udziału – nie dodaję ich do kolejki")
     res = db.add_jobs(req.file_ids, req.kind, req.force)
     encode_queue.notify_added(req.file_ids)
     return res
@@ -479,16 +488,88 @@ def shares():
                                          + len((v.get("other") or {}).get("missing", []))
                                          + len((v.get("other") or {}).get("missing_dirs", []))) if v else 0,
                     "output_exists": os.path.isdir(output), "complete": files > 0 and ready == files,
-                    "available": os.path.isdir(r["path"])})
+                    "available": os.path.isdir(r["path"]),
+                    "closed": json.loads(r["closed_json"]) if r.get("closed_at") and r.get("closed_json") else None,
+                    "originals_left": _originals_left(r["id"]) if r.get("closed_at") else None})
     return out
+
+
+def _originals_left(root_id: int) -> int:
+    """Ile oryginalnych nagrań zakończonego udziału nadal leży na dysku (aplikacja ich nie usuwa)."""
+    return sum(1 for f in db.list_files(root_id) if os.path.exists(f["path"]))
+
+
+class CloseRequest(BaseModel):
+    checked_at: float  # sprawdzenie, które użytkownik widział w oknie – musi być ostatnim i świeżym
+
+
+@app.post("/api/shares/{root_id}/close")
+def share_close(root_id: int, req: CloseRequest):
+    """Zakończenie udziału: archiwum jest kompletne i sprawdzone; od teraz to ono jest „oryginałem”."""
+    root = _root_or_404(root_id)
+    if root.get("closed_at"):
+        raise HTTPException(409, "Ten udział jest już zakończony")
+    files = db.list_files(root_id)
+    out_dir = resolve_output_dir(root["path"], root.get("output_dir"))
+    states = [archive.classify(f, out_dir) for f in files]
+    not_ready = sum(1 for st in states if st not in ("ready", "copied"))
+    if not files or not_ready:
+        raise HTTPException(409, f"Nie wszystkie nagrania są w archiwum ({not_ready} brakuje) – najpierw „Dokończ archiwum…”")
+    v = validator.last(root_id) or {}
+    if not v or abs(float(v.get("checked_at") or 0) - req.checked_at) > 0.001:
+        raise HTTPException(409, "Najpierw sprawdź archiwum (albo sprawdź ponownie – wynik się zmienił)")
+    if "other" not in v:
+        raise HTTPException(409, "To sprawdzenie pochodzi ze starszej wersji (bez pozostałych plików) – sprawdź archiwum jeszcze raz")
+    if not v.get("ok_all"):
+        raise HTTPException(409, "Ostatnie sprawdzenie znalazło problemy – zakończyć można tylko kompletne archiwum")
+    act = db.root_activity(root_id)
+    if act["active"]:
+        raise HTTPException(409, "W kolejce są jeszcze zadania tego udziału")
+    ex = extras_copier.status()
+    if ex.get("root_id") == root_id and (ex.get("running") or (ex.get("finished_at") or 0) > v["checked_at"]):
+        raise HTTPException(409, "Pozostałe pliki były kopiowane po sprawdzeniu – sprawdź archiwum jeszcze raz")
+    if act["last"] and act["last"] > v["checked_at"]:
+        raise HTTPException(409, "Po sprawdzeniu coś się zmieniło w kolejce – sprawdź archiwum jeszcze raz")
+    if validator.status().get("running"):
+        raise HTTPException(409, "Trwa sprawdzanie – poczekaj na wynik")
+
+    ep = extras.plan(root, files, cfg, db.list_roots())
+    walk = extras.walk_share(root, files, cfg, db.list_roots())
+    orig_size = sum(int(f.get("size") or 0) for f in files)
+    arch_size = sum(archive.output_size(f, st) for f, st in zip(files, states))
+    summary = {
+        "files": len(files), "encoded": states.count("ready"), "copied": states.count("copied"),
+        "original_size": orig_size, "archive_size": arch_size,
+        "extras_count": ep["done"], "extras_size": sum(i["size"] for i in ep["done_items"]),
+        "dirs": len(walk["dirs"]), "output": out_dir, "validated_deep": bool(v.get("deep")),
+        "validated_at": v["checked_at"], "extras": extras.snapshot(ep, walk["dirs"]),
+    }
+    report_path = os.path.join(out_dir, "_gyvt_raport.csv")
+    try:
+        with open(report_path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(archive.report_csv(root, files))
+        summary["report"] = report_path
+    except OSError as exc:
+        log.warning("Nie udało się zapisać raportu przy zakończeniu udziału: %s", exc)
+    db.close_root(root_id, summary)
+    return {"ok": True, "summary": {k: v for k, v in summary.items() if k != "extras"}}
+
+
+@app.post("/api/shares/{root_id}/reopen")
+def share_reopen(root_id: int):
+    _root_or_404(root_id)
+    db.reopen_root(root_id)
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ sprawdzenie udziału
 @app.post("/api/shares/{root_id}/validate")
 def share_validate(root_id: int, req: ValidateRequest):
     root = _root_or_404(root_id)
-    if not os.path.isdir(root["path"]):
+    if not root.get("closed_at") and not os.path.isdir(root["path"]):
         raise HTTPException(400, "Folder udziału nie jest teraz dostępny")
+    if not os.path.isdir(resolve_output_dir(root["path"], root.get("output_dir"))):
+        raise HTTPException(400, "Folder docelowy nie jest teraz dostępny")
     try:
         return validator.start(root, req.deep)
     except RuntimeError as exc:
@@ -551,6 +632,8 @@ def archive_complete(root_id: int, req: CompleteRequest):
     root = _root_or_404(root_id)
     if req.expect_root is not None and not same_file(req.expect_root, root["path"]):
         raise HTTPException(409, "Udział zmienił się w międzyczasie – otwórz okno „Dokończ archiwum” jeszcze raz")
+    if root.get("closed_at"):
+        raise HTTPException(409, "Ten udział jest już zakończony")
     p = archive.plan(root, _scoped_files(root_id, req.folder))
     by_state: dict[str, list[int]] = {}
     for fid, st in p["per_file"].items():

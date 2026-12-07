@@ -494,3 +494,32 @@ table.backups .actions { text-align: right; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .err-list { list-style: none; margin: 6px 0 0; padding: 0; font-size: .8rem; }
 .err-list li { overflow-wrap: anywhere; }
+
+/* ---- zakończone udziały (v0.9) */
+.shares-subhead { margin: 28px 0 12px; font-size: .85rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.card.share.closed { border-color: rgba(62,207,142,.35); }
+.closed-stats { display: flex; flex-direction: column; gap: 3px; }
+.share-finish.close-row { border-color: rgba(108,140,255,.35); }
+.share-finish.warn { border-color: rgba(240,180,80,.4); }
+.close-intro { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--panel-2); }
+.close-intro p { margin: 0 0 6px; }
+.close-intro p:last-child { margin: 0; }
+
+/* zakończony udział: kreskowane tło, żeby nie mylić z „Archiwum kompletne” */
+.card.share.closed {
+  background:
+    repeating-linear-gradient(135deg, rgba(62,207,142,.07) 0 2px, transparent 2px 11px),
+    var(--panel);
+  border-style: dashed;
+}
+.card.share.closed.gone {
+  background:
+    repeating-linear-gradient(135deg, rgba(255,255,255,.055) 0 2px, transparent 2px 9px),
+    repeating-linear-gradient(45deg, rgba(255,255,255,.035) 0 2px, transparent 2px 9px),
+    var(--panel);
+  border-color: rgba(255,255,255,.18);
+}
+.card.share.closed .share-path { color: var(--muted); }
+.card.share.closed .share-finish { background: rgba(18,20,26,.85); }
+.closed-pill { background: rgba(255,255,255,.06); color: var(--muted); border: 1px dashed rgba(255,255,255,.25); }
+.card.share.closed:not(.gone) .closed-pill { color: var(--ok); border-color: rgba(62,207,142,.45); }
