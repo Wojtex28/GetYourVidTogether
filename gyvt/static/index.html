@@ -195,10 +195,10 @@
         <h3 class="shares-subhead">Zakończone udziały</h3>
         <div class="shares-grid">
           <template x-for="s in closedShareList()" :key="s.id">
-            <div class="card share closed">
+            <div class="card share closed" :class="{gone: !s.originals_left}">
               <div class="share-top">
                 <code class="share-path" x-text="s.path" :title="s.path"></code>
-                <span class="pill job-done">Zakończony ✓</span>
+                <span class="pill closed-pill" x-text="s.originals_left ? 'Zakończony ✓' : 'Zakończony · oryginały usunięte'"></span>
               </div>
               <div class="muted small" x-text="'zakończony ' + new Date(s.closed_at * 1000).toLocaleString('pl-PL', {dateStyle: 'long', timeStyle: 'short'})"></div>
               <div class="closed-stats">

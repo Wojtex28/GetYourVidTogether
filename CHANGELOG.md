@@ -6,7 +6,8 @@
   sprawdza archiwum (domyślnie dokładnie) – zakończyć można tylko po świeżym sprawdzeniu bez żadnych uwag
   (serwer pilnuje też, żeby po sprawdzeniu nic się nie zmieniło w kolejce ani w kopiowaniu pozostałych plików).
 - Przy zakończeniu aplikacja zapamiętuje podsumowanie i listę pozostałych plików/folderów, zapisuje raport
-  `_gyvt_raport.csv` w archiwum i przenosi udział do sekcji **Zakończone udziały**: liczby, oszczędność, folder
+  `_gyvt_raport.csv` w archiwum i przenosi udział do sekcji **Zakończone udziały** (kafelek z kreskowanym tłem,
+  po usunięciu oryginałów szare „krateczki” i „Zakończony · oryginały usunięte”): liczby, oszczędność, folder
   archiwum, stan oryginałów („wciąż na dysku: N” albo „oryginałów nie ma już na dysku”).
 - Zakończony udział można dalej **sprawdzać** (bez oryginałów – porównanie z tym, co zapamiętane), ale nie można go
   skanować, dodawać do kolejki ani „Dokończyć” – żeby usunięcie oryginałów niczego nie zepsuło. „Otwórz ponownie”
