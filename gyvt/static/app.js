@@ -62,7 +62,8 @@ function gyvt() {
     openPlan: null,
     arch: null,
     check: { open: false, rootId: null, path: "", mode: "quick", status: null, result: null, error: "" },
-    finish: { open: false, rootId: null, path: "", data: null, error: "", includePending: false, startQueue: true, busy: false },
+    finish: { open: false, rootId: null, path: "", data: null, error: "", includePending: false, includeExtras: true, startQueue: true, busy: false },
+    extrasCopy: { running: false, errors: [] },
     shares: [],
     newShare: "",
     backups: { backups: [] },
@@ -112,6 +113,7 @@ function gyvt() {
         });
         const s = await api("GET", "/api/scan/status");
         if (s.running) { this.scan = s; this.pollScan(); }
+        this.pollExtras();
         await this.pollQueue(true);
         this.queueLoop();
       } catch (e) {
@@ -597,7 +599,7 @@ function gyvt() {
     async openFinish(share) {
       if (!share) return;
       this.finish = { open: true, rootId: share.id, path: share.path, data: null, error: "",
-                      includePending: false, startQueue: true, busy: false };
+                      includePending: false, includeExtras: true, startQueue: true, busy: false };
       try {
         this.finish.data = await api("GET", `/api/archive/${share.id}/preview`);
       } catch (e) { this.finish.error = e.message; }
@@ -606,8 +608,29 @@ function gyvt() {
     finishCount() {
       const d = this.finish.data;
       if (!d) return 0;
-      return d.copy.length + d.move.length + d.verify.length + (this.finish.includePending ? d.pending.length : 0);
+      return d.copy.length + d.move.length + d.verify.length + (this.finish.includePending ? d.pending.length : 0)
+        + this.finishExtrasCount();
     },
+    finishExtrasCount() {
+      const x = this.finish.data && this.finish.data.extras;
+      if (!x || !this.finish.includeExtras || this.finish.data.extras_running) return 0;
+      return x.to_copy.length + x.missing_dirs.length;
+    },
+    async pollExtras() {
+      clearTimeout(this._extrasTimer);
+      try { this.extrasCopy = await api("GET", "/api/extras/status"); } catch (_) { /* spróbuj ponownie */ }
+      if (!this.extrasCopy.errors) this.extrasCopy.errors = [];
+      if (this.extrasCopy.running) { this._extrasTimer = setTimeout(() => this.pollExtras(), 1000); return; }
+      if (this._extrasWatching) {
+        this._extrasWatching = false;
+        const e = this.extrasCopy;
+        this.notify(e.error ? "Pozostałe pliki: " + e.error
+          : `Pozostałe pliki: skopiowano ${e.files_done} z ${e.files_total}` + (e.errors.length ? `, błędy: ${e.errors.length}` : "") + ".",
+          (e.error || e.errors.length) ? "warn" : "ok");
+        this.loadShares();
+      }
+    },
+    async cancelExtras() { try { await api("POST", "/api/extras/cancel"); } catch (_) { /* ignoruj */ } },
     async finishGoArchive() {
       const s = this.shares.find((x) => x.id === this.finish.rootId) || this.roots.find((x) => x.id === this.finish.rootId);
       this.closeFinish();
@@ -619,17 +642,20 @@ function gyvt() {
       f.busy = true;
       try {
         const r = await api("POST", `/api/archive/${f.rootId}/complete`,
-                            { include_pending: f.includePending, expect_root: f.data.root });
+                            { include_pending: f.includePending, expect_root: f.data.root,
+                              include_extras: this.finishExtrasCount() > 0 });
         const added = r.copy + r.move + r.verify;
+        if (r.extras || r.extras_dirs) { this._extrasWatching = true; this.pollExtras(); }
         if (added && f.startQueue && !this.queue.running) await api("POST", "/api/queue/start");
         this.closeFinish();
         await this.pollQueue();
         await this.loadShares();
         if (this.tab === "archive" && this.rootId === f.rootId) await this.loadArchive();
-        this.notify(added
-          ? `${f.data.root}: dodano ${r.copy} kopii, ${r.move} przeniesień, ${r.verify} weryfikacji.` +
-            (f.startQueue ? " Kolejka działa." : " Kolejka czeka na Start.")
-          : "Nie było nic do dodania.");
+        const parts = [];
+        if (added) parts.push(`do kolejki: ${r.copy} kopii, ${r.move} przeniesień, ${r.verify} weryfikacji` +
+                              (f.startQueue ? " (kolejka działa)" : " (kolejka czeka na Start)"));
+        if (r.extras || r.extras_dirs) parts.push(`pozostałe pliki: ${r.extras} kopiuję w tle`);
+        this.notify(parts.length ? `${f.data.root}: ` + parts.join("; ") + "." : "Nie było nic do dodania.");
       } catch (e) { this.notify(e.message, "bad"); }
       finally { f.busy = false; }
     },

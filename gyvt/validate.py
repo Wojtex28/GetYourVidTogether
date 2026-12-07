@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from . import archive, verify
+from . import archive, extras, verify
 from .encoding import PART_MARK, is_inside, resolve_output_dir, same_file
 from .ffmpeg import ProbeError, probe
 
@@ -45,8 +45,9 @@ def _key(p: str | os.PathLike) -> str:
 
 
 class ShareValidator:
-    def __init__(self, db, ffprobe_path: Callable[[], str | None]):
+    def __init__(self, db, ffprobe_path: Callable[[], str | None], cfg: dict | None = None):
         self.db = db
+        self.cfg = cfg
         self._ffprobe = ffprobe_path
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -170,18 +171,39 @@ class ShareValidator:
                               "detail": f"oryginał {_fmt(src_mtime)}, archiwum {_fmt(out_mtime)}"})
             ok += 1
 
-        self._set(done=len(files), phase="Przeglądam folder docelowy…", current="")
-        extras = self._extras(out_dir, expected)
-        if extras is None:
+        # pozostałe pliki (nie-wideo) i foldery udziału
+        other: dict[str, Any] = {"total": 0, "ok": 0, "dirs_total": 0, "missing": [], "missing_dirs": [],
+                                 "new_videos": []}
+        if self.cfg is not None:
+            self._set(done=len(files), phase="Sprawdzam pozostałe pliki i foldery…", current="")
+            ep = extras.plan(root, files, self.cfg, self.db.list_roots())
+            for it in ep["done_items"] + ep["conflicts"]:
+                expected[_key(it["target"])] = -1
+            other = {
+                "total": ep["total"], "ok": ep["done"], "dirs_total": ep["dirs_total"],
+                "missing": [{"rel_path": i["rel_path"], "size": i["size"], "kind": "missing",
+                             "detail": "Nie ma w archiwum"} for i in ep["to_copy"]]
+                + [{"rel_path": i["rel_path"], "size": i["size"], "kind": "size",
+                    "detail": "W archiwum jest plik o tej nazwie, ale z innym rozmiarem"} for i in ep["conflicts"]],
+                "missing_dirs": ep["missing_dirs"],
+                "new_videos": ep["new_videos"],
+            }
+        if self._cancel:
             return None
-        self._match_renamed(problems, extras)
 
-        return {
+        self._set(done=len(files), phase="Przeglądam folder docelowy…", current="")
+        unknown = self._extras(out_dir, expected)
+        if unknown is None:
+            return None
+        self._match_renamed(problems, unknown)
+
+        result = {
             "root_id": root["id"], "root": root["path"], "output": out_dir, "deep": deep,
             "checked_at": time.time(), "total": len(files), "ok": ok,
-            "problems": problems, "dates": dates, "extras": extras,
-            "ok_all": not problems and not dates and not any(e["kind"] == "part" for e in extras),
+            "problems": problems, "dates": dates, "extras": unknown, "other": other,
         }
+        result["ok_all"] = _ok_all(result)
+        return result
 
     def _extras(self, out_dir: str, expected: dict[str, int]) -> list[dict] | None:
         """Pliki w folderze docelowym, których aplikacja nie zna."""
@@ -275,8 +297,14 @@ def _drop_resolved(result: dict) -> None:
     result["problems"] = [p for p in result.get("problems", []) if not p.get("resolved")]
     result["dates"] = [d for d in result.get("dates", []) if not d.get("resolved")]
     result["extras"] = [e for e in result.get("extras", []) if e["path"] not in resolved_paths]
-    result["ok_all"] = (not result["problems"] and not result["dates"]
-                        and not any(e["kind"] == "part" for e in result["extras"]))
+    result["ok_all"] = _ok_all(result)
+
+
+def _ok_all(result: dict) -> bool:
+    other = result.get("other") or {}
+    return (not result["problems"] and not result["dates"]
+            and not any(e["kind"] == "part" for e in result["extras"])
+            and not other.get("missing") and not other.get("missing_dirs") and not other.get("new_videos"))
 
 
 def _first_video_codec(pr: dict) -> str | None:

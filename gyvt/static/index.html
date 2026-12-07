@@ -107,7 +107,7 @@
           <div class="share-dest small"><span class="muted">→</span> <span x-text="s.output"></span></div>
           <div class="share-finish">
             <div class="small">
-              <template x-if="s.complete"><span class="ok-text">Wszystko jest w archiwum.</span></template>
+              <template x-if="s.complete"><span class="ok-text">Wszystkie nagrania są w archiwum.</span></template>
               <template x-if="!s.complete">
                 <span>
                   <span x-show="s.to_copy"><strong x-text="s.to_copy"></strong> do skopiowania bez zmian
@@ -117,8 +117,39 @@
                 </span>
               </template>
             </div>
-            <button class="btn small primary" @click="openFinish(s)" :disabled="!s.available || s.complete">Dokończ archiwum…</button>
+            <button class="btn small" :class="s.complete ? '' : 'primary'" @click="openFinish(s)" :disabled="!s.available">Dokończ archiwum…</button>
           </div>
+          <template x-if="extrasCopy.root_id === s.id && (extrasCopy.running || extrasCopy.finished_at)">
+            <div class="share-finish extras-row">
+              <div class="small" style="flex: 1; min-width: 0">
+                <template x-if="extrasCopy.running">
+                  <div>
+                    <span x-text="'Kopiuję pozostałe pliki: ' + extrasCopy.files_done + ' z ' + extrasCopy.files_total +
+                      ' · ' + fmtBytes(extrasCopy.bytes_done) + ' z ' + fmtBytes(extrasCopy.bytes_total)"></span>
+                    <div class="bar thin"><div :style="'width:' + pct(extrasCopy.bytes_done, extrasCopy.bytes_total || 1) + '%'"></div></div>
+                    <div class="muted ellipsis" x-text="extrasCopy.current"></div>
+                  </div>
+                </template>
+                <template x-if="!extrasCopy.running">
+                  <div>
+                    <span :class="(extrasCopy.errors.length || extrasCopy.error) ? 'warn-text' : 'ok-text'"
+                          x-text="extrasCopy.error ? 'Pozostałe pliki: ' + extrasCopy.error
+                                  : (extrasCopy.cancelled ? 'Kopiowanie pozostałych plików przerwane: ' : 'Pozostałe pliki skopiowane: ') +
+                                    extrasCopy.files_done + ' z ' + extrasCopy.files_total +
+                                    (extrasCopy.dirs_created ? ', nowe foldery: ' + extrasCopy.dirs_created : '') +
+                                    (extrasCopy.errors.length ? ', błędy: ' + extrasCopy.errors.length : '')"></span>
+                    <ul class="err-list" x-show="extrasCopy.errors.length">
+                      <template x-for="e in extrasCopy.errors.slice(0, 5)" :key="e.rel_path">
+                        <li><span x-text="e.rel_path"></span> <span class="muted" x-text="'– ' + e.error"></span></li>
+                      </template>
+                    </ul>
+                  </div>
+                </template>
+              </div>
+              <button class="btn small" x-show="extrasCopy.running" @click="cancelExtras()">Przerwij</button>
+              <button class="btn small ghost" x-show="!extrasCopy.running" @click="extrasCopy = {running: false, errors: []}" title="Ukryj">✕</button>
+            </div>
+          </template>
           <div class="share-finish check-row">
             <div class="small">
               <template x-if="!s.validated_at"><span class="muted">Archiwum jeszcze nie było sprawdzane</span></template>
@@ -829,7 +860,7 @@
           <h3>Dokończ archiwum</h3>
           <p class="small muted" x-text="completeSummary()"></p>
           <div class="row" style="margin-top: 14px">
-            <button class="btn primary" @click="openFinish(currentRoot())" :disabled="arch.complete">Dokończ archiwum…</button>
+            <button class="btn primary" @click="openFinish(currentRoot())">Dokończ archiwum…</button>
             <a class="btn" :href="'/api/archive/' + rootId + '/report.csv'">Pobierz raport CSV</a>
             <button class="btn" @click="writeReport()" :disabled="!arch.output_exists">Zapisz raport w folderze docelowym</button>
           </div>
@@ -903,6 +934,37 @@
               </label>
             </div>
 
+            <template x-if="finish.data.extras">
+              <div class="fin-group">
+                <template x-if="finish.data.extras.to_copy.length || finish.data.extras.missing_dirs.length">
+                  <label class="check">
+                    <input type="checkbox" x-model="finish.includeExtras">
+                    <span>
+                      <strong x-text="'Skopiuj pozostałe pliki: ' + finish.data.extras.to_copy.length + ' (' + fmtBytes(sum(finish.data.extras.to_copy, 'size')) + ')' +
+                        (finish.data.extras.missing_dirs.length ? ' i utwórz brakujące foldery: ' + finish.data.extras.missing_dirs.length : '')"></strong><br>
+                      <span class="small muted">Wszystko, co nie jest nagraniem (np. zrzuty ekranu), bez zmian, w tych samych folderach –
+                        żeby archiwum było 1:1 z oryginałem. Kopiują się od razu w tle, niezależnie od kolejki.</span>
+                    </span>
+                  </label>
+                </template>
+                <template x-if="!finish.data.extras.to_copy.length && !finish.data.extras.missing_dirs.length">
+                  <div class="small"><span class="ok-text">✓</span>
+                    <span x-text="'Pozostałe pliki (' + finish.data.extras.total + ') i foldery (' + finish.data.extras.dirs_total + ') są już w archiwum.'"></span></div>
+                </template>
+                <ul class="fin-list" x-show="finish.data.extras.to_copy.length">
+                  <template x-for="it in finish.data.extras.to_copy" :key="it.rel_path">
+                    <li :title="it.target"><span class="fin-name" x-text="it.rel_path"></span><span class="muted" x-text="fmtBytes(it.size)"></span></li>
+                  </template>
+                </ul>
+                <div class="small warn-text" style="margin-top: 8px" x-show="finish.data.extras.conflicts.length"
+                     x-text="finish.data.extras.conflicts.length + ' plików ma w archiwum inną wersję pod tą samą nazwą – tych nie nadpiszę.'"></div>
+              </div>
+            </template>
+            <div class="banner warn" x-show="finish.data.extras && finish.data.extras.new_videos.length">
+              <span x-text="'Nowe nagrania od ostatniego skanu: ' + finish.data.extras.new_videos.length + ' – nie są uwzględnione. Przeskanuj udział, żeby je dodać.'"></span>
+            </div>
+            <div class="banner warn" x-show="finish.data.extras_running">Kopiowanie pozostałych plików już trwa – tym razem ich nie dodam.</div>
+
             <div class="banner warn" x-show="finish.data.attention_total">
               <span x-text="finish.data.attention_total + ' nagrań wymaga uwagi (nieudane kodowanie lub weryfikacja albo wynik zniknął z folderu docelowego) – tego okno nie ruszy. '"></span>
               <a href="#" @click.prevent="finishGoArchive()">Pokaż w Archiwum docelowym</a>
@@ -915,7 +977,7 @@
             </template>
 
             <label class="check small" x-show="finishCount()">
-              <input type="checkbox" x-model="finish.startQueue"> uruchom kolejkę od razu
+              <input type="checkbox" x-model="finish.startQueue"> uruchom kolejkę od razu (nagrania)
             </label>
           </div>
         </template>
@@ -923,7 +985,7 @@
         <div class="modal-foot">
           <button class="btn" @click="closeFinish()">Anuluj</button>
           <button class="btn primary" @click="confirmFinish()" :disabled="!finish.data || !finishCount() || finish.busy"
-                  x-text="finishCount() ? 'Dodaj do kolejki (' + finishCount() + ')' : 'Dodaj do kolejki'"></button>
+                  x-text="finishCount() ? 'Dokończ archiwum (' + finishCount() + ')' : 'Dokończ archiwum'"></button>
         </div>
       </div>
     </div>
@@ -1033,6 +1095,28 @@
                       <li class="two-line"><span class="fin-name" x-text="it.rel_path"></span><span class="muted small" x-text="it.detail"></span></li>
                     </template>
                   </ul>
+                </div>
+              </template>
+
+              <template x-if="check.result.other && (check.result.other.total || check.result.other.dirs_total)">
+                <div class="fin-group" :class="(check.result.other.missing.length || check.result.other.missing_dirs.length) ? 'bad' : ''">
+                  <div class="fin-title row between">
+                    <strong x-text="'Pozostałe pliki: ' + check.result.other.ok + ' z ' + check.result.other.total + ' w archiwum · foldery: ' +
+                      (check.result.other.dirs_total - check.result.other.missing_dirs.length) + ' z ' + check.result.other.dirs_total"></strong>
+                    <button class="btn small" x-show="check.result.other.missing.length || check.result.other.missing_dirs.length"
+                            @click="checkToFinish()">Dokończ archiwum…</button>
+                  </div>
+                  <p class="small muted">Wszystko, co nie jest nagraniem (np. zrzuty ekranu), i struktura folderów.</p>
+                  <ul class="fin-list" x-show="check.result.other.missing.length || check.result.other.missing_dirs.length">
+                    <template x-for="it in check.result.other.missing" :key="it.rel_path">
+                      <li class="two-line"><span class="fin-name" x-text="it.rel_path"></span><span class="muted small" x-text="it.detail"></span></li>
+                    </template>
+                    <template x-for="d in check.result.other.missing_dirs" :key="'d:' + d">
+                      <li class="two-line"><span class="fin-name" x-text="d + '\\'"></span><span class="muted small">Brak folderu w archiwum</span></li>
+                    </template>
+                  </ul>
+                  <p class="small warn-text" x-show="check.result.other.new_videos.length"
+                     x-text="'Nowe nagrania od ostatniego skanu: ' + check.result.other.new_videos.length + ' – przeskanuj udział.'"></p>
                 </div>
               </template>
 
