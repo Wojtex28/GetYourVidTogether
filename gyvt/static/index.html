@@ -88,6 +88,47 @@
       <p class="muted small">Udział to folder z nagraniami, który skanujesz i archiwizujesz jako całość – każdy ma własny
         folder docelowy i postęp. Możesz pracować nad kilkoma naraz albo kończyć je po kolei.</p>
     </div>
+
+    <template x-if="overview && overview.files">
+      <div class="card overview">
+        <div class="ov-head">
+          <h3>Razem we wszystkich udziałach</h3>
+          <span class="small muted" x-show="overview.first_at"
+                x-text="'od ' + new Date(overview.first_at * 1000).toLocaleDateString('pl-PL', {day: 'numeric', month: 'long', year: 'numeric'}) +
+                        ' · ' + overview.shares + ' udziałów' + (overview.shares_closed ? ', w tym ' + overview.shares_closed + ' zakończonych' : '')"></span>
+        </div>
+        <div class="ov-grid">
+          <div class="ov-tile main">
+            <span class="label">Odzyskane miejsce</span>
+            <strong class="ok-text" x-text="fmtBytes(overview.encoded_src - overview.encoded_out)"></strong>
+            <span class="small muted" x-show="overview.encoded_src"
+                  x-text="fmtBytes(overview.encoded_src) + ' → ' + fmtBytes(overview.encoded_out) + ' (−' + Math.round(pct(overview.encoded_src - overview.encoded_out, overview.encoded_src)) + '%)'"></span>
+          </div>
+          <div class="ov-tile">
+            <span class="label">Nagrania w archiwum</span>
+            <strong x-text="(overview.encoded + overview.copied) + ' z ' + overview.files"></strong>
+            <span class="small muted" x-text="overview.encoded + ' skompresowanych · ' + overview.copied + ' bez zmian'"></span>
+          </div>
+          <div class="ov-tile">
+            <span class="label">Czas kodowania</span>
+            <strong x-text="fmtEta(overview.wall_seconds) || '—'"></strong>
+            <span class="small muted" x-show="overview.work_seconds > overview.wall_seconds + 60"
+                  x-text="'praca enkoderów łącznie ' + fmtEta(overview.work_seconds) + ' (kodowania równoległe)'"></span>
+          </div>
+          <div class="ov-tile">
+            <span class="label">Przetworzone nagrania</span>
+            <strong x-text="fmtHours(overview.media_seconds)"></strong>
+            <span class="small muted" x-text="overview.jobs + ' kodowań'"></span>
+          </div>
+          <div class="ov-tile">
+            <span class="label">Średnio na kodowanie</span>
+            <strong x-text="overview.avg_speed ? nf2(overview.avg_speed) + '×' : '—'"></strong>
+            <span class="small muted" x-text="'czasu rzeczywistego' + (overview.avg_fps ? ' · ' + Math.round(overview.avg_fps) + ' fps' : '')"></span>
+          </div>
+        </div>
+      </div>
+    </template>
+
     <div class="shares-grid">
       <template x-for="s in activeShareList()" :key="s.id">
         <div class="card share" :class="{active: s.id === rootId, complete: s.complete}">

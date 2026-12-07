@@ -555,6 +555,59 @@ class Database:
                 "ORDER BY id DESC LIMIT 1", (file_id, *kinds)).fetchone()
         return dict(row) if row else None
 
+    def overview_stats(self) -> dict[str, Any]:
+        """Podsumowanie wszystkich udziałów: oszczędność i czas pracy (zakładka Udziały)."""
+        sql = f"""
+            SELECT COUNT(*) AS files,
+                   COALESCE(SUM(f.size), 0) AS size,
+                   SUM(CASE WHEN j.status = 'done' AND j.verify_status = 'passed' THEN 1 ELSE 0 END) AS encoded,
+                   COALESCE(SUM(CASE WHEN j.status = 'done' AND j.verify_status = 'passed' THEN f.size ELSE 0 END), 0)
+                       AS encoded_src,
+                   COALESCE(SUM(CASE WHEN j.status = 'done' AND j.verify_status = 'passed' THEN j.out_size ELSE 0 END), 0)
+                       AS encoded_out,
+                   SUM(CASE WHEN NOT (COALESCE(j.status, '') = 'done' AND COALESCE(j.verify_status, '') = 'passed')
+                             AND c.kind = 'copy' AND c.status = 'done' THEN 1 ELSE 0 END) AS copied,
+                   COALESCE(SUM(CASE WHEN NOT (COALESCE(j.status, '') = 'done' AND COALESCE(j.verify_status, '') = 'passed')
+                                      AND c.kind = 'copy' AND c.status = 'done' THEN f.size ELSE 0 END), 0) AS copied_size
+            FROM files f{LIST_JOINS}"""
+        with self._lock:
+            row = dict(self._conn.execute(sql).fetchone())
+            jobs = self._conn.execute(
+                """SELECT started_at, finished_at, media_duration, fps FROM jobs
+                   WHERE kind='encode' AND status='done' AND started_at IS NOT NULL AND finished_at > started_at
+                   ORDER BY started_at""").fetchall()
+        work = media = 0.0
+        fps_sum = fps_n = 0.0
+        wall = 0.0
+        cur_start = cur_end = None
+        for j in jobs:
+            a, b = float(j["started_at"]), float(j["finished_at"])
+            work += b - a
+            media += float(j["media_duration"] or 0)
+            if j["fps"]:
+                fps_sum += float(j["fps"])
+                fps_n += 1
+            # czas „na zegarku”: nakładające się (równoległe) kodowania liczone raz
+            if cur_end is None or a > cur_end:
+                if cur_end is not None:
+                    wall += cur_end - cur_start
+                cur_start, cur_end = a, b
+            else:
+                cur_end = max(cur_end, b)
+        if cur_end is not None:
+            wall += cur_end - cur_start
+        return {
+            **{k: int(v or 0) for k, v in row.items()},
+            "jobs": len(jobs),
+            "work_seconds": work,       # suma czasu wszystkich kodowań (z weryfikacją)
+            "wall_seconds": wall,       # realny czas, gdy coś się kodowało
+            "media_seconds": media,     # ile godzin nagrań przeszło przez enkoder
+            "avg_speed": media / work if work > 0 else None,
+            "avg_fps": fps_sum / fps_n if fps_n else None,
+            "first_at": float(jobs[0]["started_at"]) if jobs else None,
+            "last_at": max(float(j["finished_at"]) for j in jobs) if jobs else None,
+        }
+
     def share_stats(self) -> dict[int, dict[str, int]]:
         """Szybkie liczniki dla kart udziałów (bez dotykania dysku)."""
         # plik "bezczynny": nie ma kodowania ani kopii (gotowej, w kolejce, nieudanej)

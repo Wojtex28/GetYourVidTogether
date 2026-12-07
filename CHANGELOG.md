@@ -1,5 +1,12 @@
 # Zmiany
 
+## v0.9.2 – 2026-12-07
+
+- **Udziały: podsumowanie wszystkich udziałów** nad kartami – odzyskane miejsce (przed → po, %), nagrania w archiwum
+  (skompresowane / bez zmian), czas kodowania (realny – równoległe kodowania liczone raz – i łączna praca enkoderów),
+  ile godzin nagrań przeszło przez enkoder, średnia szybkość i fps, od kiedy oraz ile udziałów (w tym zakończonych).
+  Liczy się z historii zadań w bazie – także sprzed tej wersji.
+
 ## v0.9.1 – 2026-12-07
 
 - **Kolejka: przełącznik „Wszystkie udziały / Bieżący udział”** (zapamiętywany). W widoku bieżącego udziału lista

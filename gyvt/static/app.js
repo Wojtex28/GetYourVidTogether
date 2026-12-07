@@ -64,6 +64,7 @@ function gyvt() {
     check: { open: false, rootId: null, path: "", mode: "quick", status: null, result: null, error: "", closing: false, busy: false },
     finish: { open: false, rootId: null, path: "", data: null, error: "", includePending: false, includeExtras: true, startQueue: true, busy: false },
     extrasCopy: { running: false, errors: [] },
+    overview: null,
     queueScope: (() => { try { return localStorage.getItem("gyvt.queueScope") || "current"; } catch (_) { return "current"; } })(),
     shares: [],
     newShare: "",
@@ -436,6 +437,7 @@ function gyvt() {
     // ---------------------------------------------------------------- udziały
     async loadShares() {
       try { this.shares = await api("GET", "/api/shares"); } catch (_) { /* spróbuj później */ }
+      try { this.overview = await api("GET", "/api/stats/overview"); } catch (_) { /* spróbuj później */ }
     },
     async openShares() {
       this.tab = "shares";
@@ -965,6 +967,12 @@ function gyvt() {
       if (h) return `${h} h ${m} min`;
       if (m) return `${m} min ${s % 60} s`;
       return `${s} s`;
+    },
+    fmtHours(s) {
+      if (!s) return "0 h";
+      if (s < 3600) return this.fmtEta(s);
+      const h = s / 3600;
+      return h >= 10 ? nf0.format(Math.round(h)) + " h" : nf1.format(h) + " h";
     },
     fmtDur(s) {
       if (!s) return "";
