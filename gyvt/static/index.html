@@ -105,8 +105,22 @@
             <span class="ok-text" x-show="s.saved" x-text="'odzyskano ' + fmtBytes(s.saved)"></span>
           </div>
           <div class="share-dest small"><span class="muted">→</span> <span x-text="s.output"></span></div>
+          <div class="share-finish">
+            <div class="small">
+              <template x-if="s.complete"><span class="ok-text">Wszystko jest w archiwum.</span></template>
+              <template x-if="!s.complete">
+                <span>
+                  <span x-show="s.to_copy"><strong x-text="s.to_copy"></strong> do skopiowania bez zmian
+                    (<span x-text="fmtBytes(s.to_copy_size)"></span>)</span>
+                  <span x-show="!s.to_copy" class="muted">Nic do skopiowania</span>
+                  <span class="muted" x-show="s.pending" x-text="' · ' + s.pending + ' czeka na kompresję'"></span>
+                </span>
+              </template>
+            </div>
+            <button class="btn small primary" @click="openFinish(s)" :disabled="!s.available || s.complete">Dokończ archiwum…</button>
+          </div>
           <div class="row share-actions">
-            <button class="btn small primary" @click="openShare(s, 'library')">Nagrania</button>
+            <button class="btn small" @click="openShare(s, 'library')">Nagrania</button>
             <button class="btn small" @click="openShare(s, 'archive')">Archiwum docelowe</button>
             <button class="btn small" @click="rescanShare(s)" :disabled="scan.running || !s.available">Skanuj ponownie</button>
             <button class="btn small ghost" @click="forgetRoot(s)" title="Usuwa udział z aplikacji – pliki na dysku zostają">Usuń z listy</button>
@@ -219,7 +233,7 @@
             </span>
           </template>
           <span class="muted small crumb-progress" x-text="folderNode() ? progressTitle(folderNode()) : ''"></span>
-          <button class="btn small" @click="archScope = folder; openArchive()">Archiwum tego folderu →</button>
+          <button class="btn small" @click="openArchive()">Archiwum docelowe →</button>
         </div>
         <div class="stats">
           <div class="stat">
@@ -732,28 +746,18 @@
         <div class="card">
           <div class="row between">
             <h2>Archiwum docelowe</h2>
-            <div class="scope-row">
-              <span class="muted small">Zakres:</span>
-              <select x-model="archScope" @change="loadArchive()">
-                <option value="">Cały udział</option>
-                <template x-for="n in treeNodes" :key="n.path">
-                  <option :value="n.path" :selected="n.path === archScope" x-text="'\u00a0\u00a0'.repeat(n.depth) + n.name + ' (' + n.count + ')'"></option>
-                </template>
-              </select>
-            </div>
+            <button class="btn small" @click="openShares()">Wszystkie udziały</button>
           </div>
-          <p class="small muted" x-show="archScope">Plan i „Dokończ archiwum” dotyczą tylko folderu
-            <strong x-text="archScope"></strong> – reszta udziału zostaje bez zmian.</p>
           <div class="route-big">
             <div class="side">
               <div class="lbl">Oryginały – nigdy nie są zmieniane</div>
-              <code x-text="arch.root + (archScope ? '\\' + archScope.replaceAll('/', '\\') : '')"></code>
+              <code x-text="arch.root"></code>
               <div class="muted small" x-text="arch.total + ' nagrań · ' + fmtBytes(arch.source_size)"></div>
             </div>
             <div class="arrow">→</div>
             <div class="side dest">
               <div class="lbl">Kompletne archiwum</div>
-              <code x-text="arch.output + (archScope ? '\\' + archScope.replaceAll('/', '\\') : '')"></code>
+              <code x-text="arch.output"></code>
               <div class="muted small" x-text="arch.done + ' gotowych · ' + fmtBytes(arch.archive_size_now) + ' teraz, docelowo ok. ' + fmtBytes(arch.archive_size_projected)"></div>
               <div class="row">
                 <button class="btn small" x-show="arch.output_exists" @click="openInExplorer(arch.output)">Otwórz</button>
@@ -811,15 +815,9 @@
         <div class="card">
           <h3>Dokończ archiwum</h3>
           <p class="small muted" x-text="completeSummary()"></p>
-          <template x-if="archCount('pending')">
-            <label class="check">
-              <input type="checkbox" x-model="includePending">
-              <span x-text="'Skopiuj też ' + archCount('pending') + ' nagrań, które czekają na kompresję – bez zmian, od razu. Gdy później zostaną skompresowane, kopia zostanie zastąpiona.'"></span>
-            </label>
-          </template>
           <div class="row" style="margin-top: 14px">
-            <button class="btn primary" @click="completeArchive()" :disabled="!completeWork()">Dokończ archiwum</button>
-            <a class="btn" :href="'/api/archive/' + rootId + '/report.csv?folder=' + encodeURIComponent(archScope)">Pobierz raport CSV</a>
+            <button class="btn primary" @click="openFinish(currentRoot())" :disabled="arch.complete">Dokończ archiwum…</button>
+            <a class="btn" :href="'/api/archive/' + rootId + '/report.csv'">Pobierz raport CSV</a>
             <button class="btn" @click="writeReport()" :disabled="!arch.output_exists">Zapisz raport w folderze docelowym</button>
           </div>
           <p class="small muted" style="margin-top: 10px">
@@ -829,6 +827,94 @@
       </div>
     </template>
   </section>
+
+  <!-- ===================================================== OKNO: DOKOŃCZ ARCHIWUM -->
+  <template x-if="finish.open">
+    <div class="modal-back" @click.self="closeFinish()" @keydown.escape.window="closeFinish()">
+      <div class="modal">
+        <div class="modal-head">
+          <div>
+            <div class="lbl">Dokończ archiwum udziału</div>
+            <h2 x-text="finish.path"></h2>
+          </div>
+          <button class="btn small ghost" @click="closeFinish()" title="Zamknij">✕</button>
+        </div>
+
+        <template x-if="!finish.data">
+          <p class="muted modal-body" x-text="finish.error || 'Sprawdzam stan plików w udziale…'"></p>
+        </template>
+
+        <template x-if="finish.data">
+          <div class="modal-body">
+            <div class="route-mini">
+              <div><div class="lbl">Skąd</div><code x-text="finish.data.root"></code></div>
+              <div class="muted">→</div>
+              <div><div class="lbl">Dokąd</div><code x-text="finish.data.output"></code></div>
+            </div>
+            <p class="small muted">Dotyczy wyłącznie tego udziału: <strong x-text="finish.data.total"></strong> nagrań,
+              z czego <strong x-text="finish.data.done"></strong> już jest w archiwum. Oryginały zostają nietknięte.</p>
+
+            <div class="fin-group" x-show="finish.data.copy.length">
+              <div class="fin-title">
+                <strong x-text="'Skopiuję bez zmian: ' + finish.data.copy.length + ' nagrań (' + fmtBytes(sum(finish.data.copy, 'size')) + ')'"></strong>
+                <span class="muted small">„Nie warto” i nieczytelne – pod oryginalną nazwą, w tych samych podfolderach</span>
+              </div>
+              <ul class="fin-list">
+                <template x-for="it in finish.data.copy" :key="it.id">
+                  <li :title="it.target"><span class="fin-name" x-text="it.rel_path"></span><span class="muted" x-text="fmtBytes(it.size)"></span></li>
+                </template>
+              </ul>
+            </div>
+
+            <div class="fin-group" x-show="finish.data.move.length">
+              <div class="fin-title"><strong x-text="'Przeniosę z _gyvt_staging: ' + finish.data.move.length + ' skompresowanych plików'"></strong></div>
+              <ul class="fin-list">
+                <template x-for="it in finish.data.move" :key="it.id">
+                  <li :title="it.target"><span class="fin-name" x-text="it.rel_path"></span><span class="muted" x-text="fmtBytes(it.size)"></span></li>
+                </template>
+              </ul>
+            </div>
+
+            <div class="fin-group" x-show="finish.data.verify.length">
+              <div class="fin-title"><strong x-text="'Zweryfikuję: ' + finish.data.verify.length + ' zakodowanych plików'"></strong></div>
+            </div>
+
+            <div class="fin-group" x-show="finish.data.pending.length">
+              <label class="check">
+                <input type="checkbox" x-model="finish.includePending">
+                <span>
+                  <strong x-text="'Skopiuj też ' + finish.data.pending.length + ' nagrań, które czekają na kompresję (' + fmtBytes(sum(finish.data.pending, 'size')) + ')'"></strong><br>
+                  <span class="small muted">Domyślnie wyłączone – zwykle lepiej je najpierw skompresować. Jeśli zakodujesz je później,
+                    kopia w archiwum zostanie zastąpiona plikiem po kompresji.</span>
+                </span>
+              </label>
+            </div>
+
+            <div class="banner warn" x-show="finish.data.attention_total">
+              <span x-text="finish.data.attention_total + ' nagrań wymaga uwagi (nieudane kodowanie lub weryfikacja albo wynik zniknął z folderu docelowego) – tego okno nie ruszy. '"></span>
+              <a href="#" @click.prevent="finishGoArchive()">Pokaż w Archiwum docelowym</a>
+            </div>
+            <p class="small muted" x-show="finish.data.in_progress" x-text="finish.data.in_progress + ' nagrań jest już w kolejce albo w trakcie.'"></p>
+
+            <template x-if="!finishCount()">
+              <p><strong>Nie ma tu nic do dodania.</strong>
+                <span class="muted" x-show="finish.data.pending.length">Pozostałe nagrania czekają na kompresję – zaznacz opcję wyżej, jeśli chcesz je skopiować bez zmian.</span></p>
+            </template>
+
+            <label class="check small" x-show="finishCount()">
+              <input type="checkbox" x-model="finish.startQueue"> uruchom kolejkę od razu
+            </label>
+          </div>
+        </template>
+
+        <div class="modal-foot">
+          <button class="btn" @click="closeFinish()">Anuluj</button>
+          <button class="btn primary" @click="confirmFinish()" :disabled="!finish.data || !finishCount() || finish.busy"
+                  x-text="finishCount() ? 'Dodaj do kolejki (' + finishCount() + ')' : 'Dodaj do kolejki'"></button>
+        </div>
+      </div>
+    </div>
+  </template>
 
   <!-- ===================================================== DIAGNOSTYKA -->
   <section x-show="tab === 'diag'">

@@ -61,12 +61,11 @@ function gyvt() {
     expanded: {},
     openPlan: null,
     arch: null,
-    archScope: "",
+    finish: { open: false, rootId: null, path: "", data: null, error: "", includePending: false, startQueue: true, busy: false },
     shares: [],
     newShare: "",
     backups: { backups: [] },
     _sharesTimer: null,
-    includePending: false,
     _archTimer: null,
 
     filters: [
@@ -157,7 +156,6 @@ function gyvt() {
       if (!r) return;
       this.folder = "";
       this.arch = null;
-      this.archScope = "";
       try { localStorage.setItem("gyvt.root", String(r.id)); } catch (_) { /* ignoruj */ }
       this.expanded = {};
       this.rootId = r.id;
@@ -424,7 +422,7 @@ function gyvt() {
     async loadArchive() {
       if (!this.rootId) return;
       try {
-        this.arch = await api("GET", `/api/archive/${this.rootId}?folder=` + encodeURIComponent(this.archScope || ""));
+        this.arch = await api("GET", `/api/archive/${this.rootId}`);
       } catch (e) { this.notify(e.message, "bad"); }
     },
 
@@ -493,34 +491,58 @@ function gyvt() {
       const st = this.arch && this.arch.states.find((s) => s.key === state);
       return st ? st.count : 0;
     },
-    completeWork() {
-      return this.archCount("to_copy") + this.archCount("to_move") + this.archCount("needs_verify") +
-        (this.includePending ? this.archCount("pending") : 0);
-    },
     completeSummary() {
       if (!this.arch) return "";
       const parts = [];
-      const copy = this.archCount("to_copy") + (this.includePending ? this.archCount("pending") : 0);
-      if (copy) parts.push(`${copy} kopii bez zmian`);
+      if (this.archCount("to_copy")) parts.push(`${this.archCount("to_copy")} kopii bez zmian`);
       if (this.archCount("to_move")) parts.push(`${this.archCount("to_move")} przeniesień z _gyvt_staging`);
-      if (this.archCount("needs_verify")) parts.push(`${this.archCount("needs_verify")} weryfikacji (po nich – przeniesienie)`);
-      if (parts.length) return "Do kolejki trafi: " + parts.join(", ") + ".";
+      if (this.archCount("needs_verify")) parts.push(`${this.archCount("needs_verify")} weryfikacji`);
+      if (parts.length) return "Do zrobienia w tym udziale: " + parts.join(", ") + ". Przed dodaniem do kolejki zobaczysz listę plików.";
       if (this.arch.complete) return "Archiwum jest kompletne – nie ma nic do zrobienia.";
       if (this.archCount("pending") || this.archCount("in_progress"))
         return "Reszta nagrań czeka na kompresję albo jest w trakcie – archiwum dokończy się samo, gdy kolejka je przetworzy.";
       return "Nic do zrobienia automatycznie – sprawdź pozycje oznaczone „!” powyżej.";
     },
-    async completeArchive() {
+
+    // ---------------------------------------------------------------- okno „Dokończ archiwum” (zawsze cały udział)
+    async openFinish(share) {
+      if (!share) return;
+      this.finish = { open: true, rootId: share.id, path: share.path, data: null, error: "",
+                      includePending: false, startQueue: true, busy: false };
       try {
-        const r = await api("POST", `/api/archive/${this.rootId}/complete`,
-                            { include_pending: this.includePending, folder: this.archScope || "" });
+        this.finish.data = await api("GET", `/api/archive/${share.id}/preview`);
+      } catch (e) { this.finish.error = e.message; }
+    },
+    closeFinish() { this.finish.open = false; },
+    finishCount() {
+      const d = this.finish.data;
+      if (!d) return 0;
+      return d.copy.length + d.move.length + d.verify.length + (this.finish.includePending ? d.pending.length : 0);
+    },
+    async finishGoArchive() {
+      const s = this.shares.find((x) => x.id === this.finish.rootId) || this.roots.find((x) => x.id === this.finish.rootId);
+      this.closeFinish();
+      if (s) await this.openShare(s, "archive");
+    },
+    async confirmFinish() {
+      const f = this.finish;
+      if (!f.data || f.busy) return;
+      f.busy = true;
+      try {
+        const r = await api("POST", `/api/archive/${f.rootId}/complete`,
+                            { include_pending: f.includePending, expect_root: f.data.root });
         const added = r.copy + r.move + r.verify;
-        if (added && !this.queue.running) await api("POST", "/api/queue/start");
+        if (added && f.startQueue && !this.queue.running) await api("POST", "/api/queue/start");
+        this.closeFinish();
         await this.pollQueue();
-        await this.loadArchive();
-        this.notify(added ? `Dodano do kolejki: ${r.copy} kopii, ${r.move} przeniesień, ${r.verify} weryfikacji. Kolejka działa.`
-                          : "Nie było nic do dodania.");
+        await this.loadShares();
+        if (this.tab === "archive" && this.rootId === f.rootId) await this.loadArchive();
+        this.notify(added
+          ? `${f.data.root}: dodano ${r.copy} kopii, ${r.move} przeniesień, ${r.verify} weryfikacji.` +
+            (f.startQueue ? " Kolejka działa." : " Kolejka czeka na Start.")
+          : "Nie było nic do dodania.");
       } catch (e) { this.notify(e.message, "bad"); }
+      finally { f.busy = false; }
     },
     async enqueueState(state, kind, force = false) {
       const ids = new Set(this.archIds(state));

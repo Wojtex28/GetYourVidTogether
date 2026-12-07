@@ -144,3 +144,39 @@ def report_csv(root: dict, files: list[dict]) -> str:
         w.writerow([f["path"], f"{size / 1e6:.1f}".replace(".", ","), CSV_STATE[st], target,
                     f"{out / 1e6:.1f}".replace(".", ",") if out else "", saving, note])
     return buf.getvalue()
+
+
+def preview(root: dict, files: list[dict], suffix: str = "") -> dict[str, Any]:
+    """Dokładna lista tego, co zrobi „Dokończ archiwum” dla całego udziału (okno potwierdzenia)."""
+    out_dir = resolve_output_dir(root["path"], root.get("output_dir"))
+    groups: dict[str, list[dict]] = {k: [] for k in STATES}
+    for f in files:
+        groups[classify(f, out_dir)].append(f)
+
+    def item(f: dict, target: str) -> dict:
+        return {"id": f["id"], "rel_path": f["rel_path"], "size": int(f.get("size") or 0), "target": target,
+                "recommendation": f.get("recommendation")}
+
+    def copy_target(f: dict) -> str:
+        return str(Path(out_dir) / f["rel_path"])
+
+    def move_target(f: dict) -> str:
+        ext = Path(f.get("job_output") or "x.mp4").suffix.lstrip(".") or "mp4"
+        return str(output_path(out_dir, root["path"], f["rel_path"], ext, suffix))
+
+    attention = {k: len(groups[k]) for k in ("verify_failed", "encode_failed", "missing")}
+    return {
+        "root_id": root["id"],
+        "root": root["path"],
+        "output": out_dir,
+        "output_exists": os.path.isdir(out_dir),
+        "total": len(files),
+        "done": len(groups["ready"]) + len(groups["copied"]),
+        "copy": [item(f, copy_target(f)) for f in groups["to_copy"]],
+        "move": [item(f, move_target(f)) for f in groups["to_move"]],
+        "verify": [item(f, f.get("job_output") or "") for f in groups["needs_verify"]],
+        "pending": [item(f, copy_target(f)) for f in groups["pending"]],
+        "in_progress": len(groups["in_progress"]),
+        "attention": attention,
+        "attention_total": sum(attention.values()),
+    }

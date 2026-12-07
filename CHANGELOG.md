@@ -1,5 +1,15 @@
 # Zmiany
 
+## v0.6.2 – 2026-12-07
+
+- **„Dokończ archiwum” na karcie udziału.** Każda karta w zakładce Udziały pokazuje, ile nagrań czeka na skopiowanie
+  bez zmian (i ile jeszcze na kompresję), i ma własny przycisk „Dokończ archiwum…”. Działa zawsze na cały ten udział.
+- **Okno potwierdzenia** przed dodaniem do kolejki: skąd → dokąd, pełna lista plików do skopiowania (i przeniesienia
+  z `_gyvt_staging`) z rozmiarami, opcja „skopiuj też czekające na kompresję” (domyślnie wyłączona), ostrzeżenie
+  o nagraniach wymagających uwagi, „uruchom kolejkę od razu”. Serwer odrzuca operację, jeśli udział w oknie
+  nie zgadza się z tym, którego dotyczy żądanie.
+- Archiwum docelowe: bez dzielenia na podfoldery – plan, raport i „Dokończ archiwum…” zawsze dla całego udziału.
+
 ## v0.6.1 – 2026-12-07
 
 - Drzewo folderów: szersze domyślnie (330 px), większe nazwy i grubsze paski, nazwa folderu w pierwszej linii
