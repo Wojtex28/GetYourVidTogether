@@ -1,5 +1,13 @@
 # Zmiany
 
+## v0.9.1 – 2026-12-07
+
+- **Kolejka: przełącznik „Wszystkie udziały / Bieżący udział”** (zapamiętywany). W widoku bieżącego udziału lista
+  zadań, liczba w kolejce, czas pracy, „Gotowe”, „Przed → po”, „Odzyskane miejsce” i „Błędy” dotyczą tylko udziału
+  wybranego na górnym pasku; obok widać, ile jest w całej kolejce. Start/wstrzymanie nadal działa na całą kolejkę.
+- W widoku wszystkich udziałów każde zadanie i bieżące kodowanie ma znaczek z nazwą udziału; w widoku jednego udziału
+  kodowanie z innego udziału jest przygaszone i oznaczone.
+
 ## v0.9.0 – 2026-12-07
 
 - **Zakończ udział.** Gdy wszystkie nagrania są w archiwum, karta udziału pokazuje „Zakończ udział…”. Okno najpierw

@@ -348,8 +348,16 @@ def scan_cancel():
 
 # ------------------------------------------------------------------ queue
 @app.get("/api/queue")
-def queue_status(since: float | None = None):
-    out = {**encode_queue.status(), **db.list_jobs()}
+def queue_status(since: float | None = None, root_id: int | None = None):
+    """root_id = widok jednego udziału: lista zadań i statystyki tylko z niego (stan kolejki i ustawienia – globalne)."""
+    out = {**encode_queue.status(), **db.list_jobs(root_id=root_id)}
+    if root_id is not None:
+        st = db.queue_stats(root_id)
+        speed = out["stats"].get("avg_speed")
+        # czysty czas pracy dla tego udziału (kolejność w kolejce może być przemieszana z innymi udziałami)
+        st["work_total"] = st["remaining_duration"] / (speed * out["parallel"]) if speed else None
+        out["scope_stats"] = st
+        out["scope_root_id"] = root_id
     calib = db.get_settings().get("calibration") or {}
     out["calibration"] = {"encoder": calib.get("encoder"), "quality": calib.get("quality"),
                           "buckets": calib.get("buckets") or {}, "counts": calib.get("counts") or {},
