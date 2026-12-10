@@ -159,7 +159,10 @@ def build_command(
         raise ValueError("Brak ścieżki wideo")
     mp4 = container == "mp4"
 
-    cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-v", "error"]
+    cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-v", "error",
+           # uszkodzone klatki oryginału nie przerywają kodowania – kodujemy to, co da się odczytać
+           # (tak jak pokazuje odtwarzacz); wynik jest czystym plikiem bez błędów strumienia
+           "-max_error_rate", "1.0"]
     if sample:
         cmd += ["-ss", f"{sample[0]:.3f}", "-t", f"{sample[1]:.3f}"]
     cmd += ["-i", src]
@@ -220,6 +223,34 @@ def build_command(
     if info.get("hdr"):
         notes.append("HDR: znaczniki koloru przepisane ze źródła; metadane mastering display mogą nie zostać zachowane")
     return cmd, notes
+
+
+def _aac_bitrate(stream: dict) -> str:
+    """Bitrate AAC przy przekodowaniu uszkodzonego dźwięku: nie mniej niż oryginał, 128–320 kb/s."""
+    try:
+        br = int(stream.get("bit_rate") or 0) // 1000
+    except (TypeError, ValueError):
+        br = 0
+    if not br:
+        return "192k"
+    return f"{next((step for step in (128, 160, 192, 256, 320) if br <= step), 320)}k"
+
+
+def audio_repair_command(ffmpeg: str, encoded: str, src: str, out: str, src_probe: dict,
+                         container: str = "mp4") -> list[str]:
+    """Obraz i napisy z gotowego wyniku bez zmian + dźwięk z oryginału przekodowany do AAC.
+    Dla oryginałów z uszkodzonym AAC – wynik ma wtedy czysty dźwięk (nazwy ścieżek z wyniku)."""
+    audio = [s for s in (src_probe.get("streams") or []) if s.get("codec_type") == "audio"]
+    cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-v", "error", "-max_error_rate", "1.0",
+           "-i", encoded, "-i", src, "-map", "0:v"]
+    for s in audio:
+        cmd += ["-map", f"1:{s['index']}"]
+    cmd += ["-map", "0:s?", "-map_metadata", "0", "-map_chapters", "0"]
+    for i, s in enumerate(audio):
+        cmd += [f"-map_metadata:s:a:{i}", f"0:s:a:{i}", f"-b:a:{i}", _aac_bitrate(s)]
+    cmd += ["-c:v", "copy", "-c:s", "copy", "-c:a", "aac", "-shortest",
+            "-progress", "pipe:1", "-nostats", "-f", "mp4" if container == "mp4" else "matroska", out]
+    return cmd
 
 
 def default_output_dir(root: str) -> str:

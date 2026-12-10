@@ -7,6 +7,7 @@ paczce, ale działa tylko na RTX 40/50) – dlatego każdy kodujemy próbnie.
 from __future__ import annotations
 
 import json
+import re
 import logging
 import os
 import platform
@@ -106,15 +107,45 @@ _HINTS = [
 ]
 
 
+# Komunikaty dekodera oryginału (uszkodzone klatki źródła) – nie są przyczyną zatrzymania, tylko szumem.
+_DECODER_NOISE = re.compile(
+    r"^\[(h264|hevc|mpeg4|mpeg2video|vp8|vp9|av1|libdav1d|aac|mp3|mp3float|opus|ac3|eac3|flac|mjpeg) @ [^\]]*\]"
+    r"|^\s*Last message repeated")
+VIDEO_DECODER_ERR = re.compile(r"^\[(h264|hevc|mpeg4|mpeg2video|vp8|vp9|av1|libdav1d|mjpeg) @ ")
+_GENERIC = re.compile(r"Conversion failed|Task finished with error code|Terminating thread with return code|"
+                      r"Nothing was written into output file|^Exiting normally", re.I)
+_ERROR_WORDS = ("error", "failed", "invalid", "cannot", "could not", "unable", "not supported", "conversion failed")
+
+
 def _explain_error(encoder: str, stderr: str, code: int) -> str:
     lines = [l.strip() for l in stderr.splitlines() if l.strip()]
-    # Najbardziej konkretny jest zwykle pierwszy komunikat samego enkodera: "[av1_nvenc @ 0x…] …"
-    specific = next((l for l in lines if l.startswith(f"[{encoder} @")), None) or (lines[0] if lines else "")
-    raw = specific.split("] ", 1)[-1] if specific.startswith("[") else specific
-    low = stderr.lower()
+    decoder_lines = [l for l in lines if _DECODER_NOISE.search(l)]
+
+    # 1) ffmpeg przerwał, bo większości klatek oryginału nie da się odczytać (kod 69)
+    m = next((re.search(r"Decode error rate ([0-9.]+) exceeds maximum", l) for l in lines
+              if "Decode error rate" in l), None)
+    if m:
+        return (f"Oryginał jest mocno uszkodzony – nie da się odczytać ok. {round(float(m.group(1)) * 100)}% klatek "
+                "obrazu. Najbezpieczniej skopiować go do archiwum bez zmian.")
+
+    # 2) właściwy powód: komunikat enkodera, a jeśli go nie ma – ostatnia linia z błędem, która nie jest szumem dekodera
+    meaningful = [l for l in lines if not _DECODER_NOISE.search(l)]
+    # ogólniki, które same niczego nie wyjaśniają
+    generic = [l for l in meaningful if not _GENERIC.search(l)] or meaningful
+    from_encoder = next((l for l in generic if f"{encoder} @" in l), None)
+    specific = from_encoder
+    if specific is None:
+        specific = next((l for l in reversed(generic) if any(w in l.lower() for w in _ERROR_WORDS)), None)
+    if specific is None:
+        specific = generic[-1] if generic else (lines[-1] if lines else "")
+    raw = re.sub(r"^(\[[^\]]*\]\s*)+", "", specific)  # bez prefiksów "[vist#0:0/h264 @ …] [dec:h264 @ …]"
+    low = "\n".join(meaningful).lower()
     for needles, hint in _HINTS:
         if any(n in low for n in needles):
             return f"{hint} ({raw[:160]})" if raw else hint
+    if len(decoder_lines) >= 20 and from_encoder is None:
+        return (f"Oryginał ma uszkodzone klatki obrazu ({len(decoder_lines)} komunikatów dekodera)"
+                + (f" – {raw[:200]}" if raw else "") + ". Można go skopiować do archiwum bez zmian.")
     return raw[:300] or f"Kod wyjścia {code}"
 
 

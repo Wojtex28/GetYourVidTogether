@@ -843,6 +843,9 @@
           <button class="btn small" @click="tab = 'library'">+ Dodaj z Nagrań</button>
           <button class="btn small" x-show="queueStats().failed" @click="retryFailed()"
                   x-text="'Ponów wszystkie nieudane (' + queueStats().failed + ')'"></button>
+          <button class="btn small" x-show="queueStats(true).failed" @click="copyFailed()"
+                  title="Dla uszkodzonych oryginałów: archiwum dostanie oryginał bez zmian zamiast wersji po kompresji"
+                  x-text="'Skopiuj nieudane bez zmian (' + queueStats(true).failed + ')'"></button>
           <button class="btn small" @click="clearFinished()" x-show="(queue.jobs || []).some(j => ['failed','cancelled'].includes(j.status) || (j.kind !== 'encode' && j.status === 'done'))">Wyczyść błędy, próbki i weryfikacje</button>
         </div>
       </div>
@@ -868,7 +871,7 @@
                   <td>
                     <span class="pill" :class="jobRowClass(j)" x-text="jobStatusLabel(j)"></span>
                     <div class="small bad-text err" x-show="j.error" x-text="j.error"></div>
-                    <template x-for="n in (j.notes || []).filter(n => n.startsWith('Oryginał ma uszkodzone'))">
+                    <template x-for="n in (j.notes || []).filter(n => n.startsWith('Oryginał') || n.startsWith('Naprawa dźwięku'))">
                       <div class="small warn-text err" x-text="n"></div>
                     </template>
                   </td>
@@ -884,6 +887,12 @@
                   <td class="actions">
                     <template x-if="j.status === 'done' && j.kind === 'encode'">
                       <button class="btn small" @click="openInExplorer(j.output_path)">Pokaż</button>
+                    </template>
+                    <template x-if="j.has_log">
+                      <button class="btn small ghost" @click="showLog(j)" title="Ostatnie linie z ffmpeg – prawdziwa przyczyna błędu">Log</button>
+                    </template>
+                    <template x-if="j.status === 'failed' && j.kind === 'encode'">
+                      <button class="btn small" @click="copyUnchanged(j)" title="Archiwum dostanie oryginał bez zmian">Kopiuj bez zmian</button>
                     </template>
                     <template x-if="['failed','cancelled'].includes(j.status)">
                       <button class="btn small" @click="jobAction(j, 'retry')">Ponów</button>
@@ -966,6 +975,9 @@
                   <td class="actions">
                     <template x-if="st.key === 'pending'">
                       <button class="btn small" @click="enqueueState('pending', 'encode')">Do kolejki kompresji</button>
+                    </template>
+                    <template x-if="st.key === 'encode_failed'">
+                      <button class="btn small" @click="enqueueState(st.key, 'copy')" title="Archiwum dostanie oryginał bez zmian (np. gdy oryginał jest uszkodzony)">Skopiuj bez zmian</button>
                     </template>
                     <template x-if="['verify_failed','encode_failed','missing'].includes(st.key)">
                       <button class="btn small" @click="enqueueState(st.key, 'encode', true)">Koduj ponownie</button>
@@ -1278,6 +1290,30 @@
                   x-text="check.result ? 'Sprawdź ponownie' : 'Sprawdź'"></button>
           <button class="btn primary" x-show="check.closing && !checkRunning()" :disabled="!checkCanClose() || check.busy"
                   @click="closeShare()" :title="checkCanClose() ? '' : 'Najpierw sprawdź archiwum w tym oknie – wynik musi być bez uwag'">Zakończ udział</button>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <!-- ===================================================== OKNO: LOG ZADANIA -->
+  <template x-if="logView.open">
+    <div class="modal-back" @click.self="logView.open = false" @keydown.escape.window="logView.open = false">
+      <div class="modal wide">
+        <div class="modal-head">
+          <div>
+            <div class="lbl">Log ffmpeg – ostatnie linie</div>
+            <h2 x-text="logView.data ? baseName(logView.data.rel_path) : ''"></h2>
+          </div>
+          <button class="btn small ghost" @click="logView.open = false" title="Zamknij">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="small bad-text" x-show="logView.data && logView.data.error" x-text="logView.data && logView.data.error"></p>
+          <p class="small muted">Linie <code>[h264 @ …]</code> to błędy odczytu oryginału (uszkodzone klatki źródła). Właściwy powód zatrzymania jest zwykle na końcu.</p>
+          <pre class="log-pre" x-text="logView.data ? (logView.data.log_tail || 'Brak logu') : 'Wczytuję…'"></pre>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" @click="copyLog()">Kopiuj do schowka</button>
+          <button class="btn primary" @click="logView.open = false">Zamknij</button>
         </div>
       </div>
     </div>

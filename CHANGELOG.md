@@ -1,5 +1,22 @@
 # Zmiany
 
+## v0.9.3 – 2026-12-10
+
+- **Uszkodzone oryginały są kodowane, a nie odrzucane.** ffmpeg dostaje `-max_error_rate 1.0` – uszkodzone klatki
+  oryginału nie przerywają kodowania (wcześniej: kod 69 przy >2/3 nieczytelnych klatek). Kodowane jest to, co da się
+  odczytać – tak jak pokazuje odtwarzacz – a wynik to **czysty plik bez błędów strumienia** (bezpieczny dla
+  edytorów i programów graficznych). W Kolejce pojawia się uwaga „Oryginał ma uszkodzone klatki obrazu (N błędów
+  odczytu)”.
+- **Naprawa dźwięku**: gdy oryginał ma uszkodzone AAC, po kodowaniu krótki dodatkowy przebieg przekodowuje sam
+  dźwięk do AAC (obraz bez zmian, nazwy ścieżek zachowane, bitrate nie niższy niż w oryginale, min. 128 kb/s)
+  i ponownie weryfikuje – wynik dekoduje się bez żadnych błędów. Gdyby się nie udało, zostaje dźwięk skopiowany 1:1.
+- **Prawdziwa przyczyna błędu**: opis bierze komunikat enkodera albo ostatni konkretny błąd, pomija szum dekodera
+  oryginału i ogólniki („Conversion failed!”); podpowiedź „Brak obsługi 10-bit” już nie pojawia się przez przypadek.
+- **Log ffmpeg** przy każdym nieudanym kodowaniu (przycisk „Log” w Kolejce, ostatnie 60 linii, kopiowanie do schowka).
+- **Kopiuj bez zmian** jako alternatywa dla nieudanych kodowań – pojedynczo, zbiorczo („Skopiuj nieudane bez
+  zmian”) i w Archiwum docelowym. „Ponów wszystkie nieudane” pomija pliki ze skopiowanym oryginałem.
+- Baza: migracja v6 (`jobs.log_tail`).
+
 ## v0.9.2 – 2026-12-07
 
 - **Udziały: podsumowanie wszystkich udziałów** nad kartami – odzyskane miejsce (przed → po, %), nagrania w archiwum
