@@ -665,8 +665,8 @@
           <span class="count" x-show="queueScoped()" x-text="(queue.queued_total || 0) + (queue.jobs || []).filter(j => j.status === 'running').length"></span></button>
       </div>
       <span class="small muted" x-text="queueScoped()
-        ? 'Lista zadań i liczby tylko z tego udziału (zmienisz go na górnym pasku). Start i wstrzymanie działają na całą kolejkę.'
-        : 'Lista zadań i liczby ze wszystkich udziałów razem.'"></span>
+        ? 'Lista, liczby i Start dotyczą tylko tego udziału (zmienisz go na górnym pasku) – zadania innych udziałów czekają.'
+        : 'Lista i liczby ze wszystkich udziałów razem; Start koduje wszystkie udziały po kolei.'"></span>
     </div>
 
     <div class="queue-top">
@@ -677,6 +677,11 @@
           <div>
             <div class="state" :class="queue.running ? 'on' : 'off'"
                  x-text="queue.running ? (queue.current && queue.current.kind === 'encode' ? 'Kodowanie trwa' : 'Kolejka uruchomiona') : (queueStats().queued ? 'Kolejka wstrzymana' : 'Kolejka pusta')"></div>
+            <div class="focus-line" x-show="queue.running">
+              <span class="muted small">Koduje:</span>
+              <span class="share-tag" :class="{mine: queue.focus_root && queue.focus_root === rootId}"
+                    x-text="queue.focus_root ? 'tylko ' + rootLabel(queue.focus_root) : 'wszystkie udziały po kolei'"></span>
+            </div>
             <div class="small muted" x-show="queueStats(true).queued">
               <span x-text="(queueScoped() ? 'W tym udziale: ' : '') + queueStats(true).queued + ' w kolejce · ' + fmtDur(qs().remaining_duration) + ' nagrań · ' + fmtBytes(qs().remaining_size)"></span>
               <template x-if="!queueScoped() && queue.stats.eta_total">
@@ -690,7 +695,12 @@
                  x-text="'Cała kolejka: ' + queueStats().queued + ' w kolejce' + (queue.stats.eta_total ? ', gotowe za ok. ' + fmtEta(queue.stats.eta_total) : '')"></div>
           </div>
           <div class="row">
-            <button class="btn primary" x-show="!queue.running" @click="queueAction('start')" :disabled="!queueStats().queued">▶ Start</button>
+            <button class="btn primary" x-show="!queue.running" @click="startQueue()"
+                    :disabled="!queueStats(queueScoped()).queued"
+                    :title="queueScoped() ? 'Koduje tylko ten udział – zadania innych udziałów poczekają' : 'Koduje wszystkie udziały po kolei'"
+                    x-text="queueScoped() ? '▶ Start – ten udział' : '▶ Start – wszystkie'"></button>
+            <button class="btn primary" x-show="queue.running && queueScoped() && queue.focus_root !== rootId && queueStats(true).queued"
+                    @click="startQueue()" title="Bieżące pliki innego udziału zostaną dokończone, potem tylko ten udział">Koduj tylko ten udział</button>
             <button class="btn" x-show="queue.running" @click="queueAction('pause')" title="Bieżący plik zostanie dokończony">⏸ Wstrzymaj po bieżącym</button>
             <button class="btn" x-show="queue.current && queue.current.kind === 'encode'" @click="queueAction('stop-current')" title="Plik wróci do kolejki">⏹ Przerwij bieżący</button>
           </div>

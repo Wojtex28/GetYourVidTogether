@@ -89,6 +89,7 @@ class EncodeQueue:
         self.samples_dir = samples_dir
         self._lock = threading.Lock()
         self._running = False
+        self._focus: int | None = None  # kolejka „tylko ten udział” (None = wszystkie)
         self._message: dict[str, str] | None = None
         self._power: dict[str, Any] | None = None  # zaplanowane uśpienie/wyłączenie
         # (czas, id pliku) – UI dociąga tylko pliki, które się zmieniły, zamiast całej listy.
@@ -219,9 +220,12 @@ class EncodeQueue:
         return chosen, ten_bit, None
 
     # ------------------------------------------------------------------ sterowanie
-    def start(self) -> None:
+    def start(self, root_id: int | None = None) -> None:
+        """root_id = koduj tylko ten udział (reszta kolejki czeka); None = wszystkie udziały po kolei.
+        Zadania innego udziału, które już się kodują, zostają dokończone."""
         with self._lock:
             self._running = True
+            self._focus = root_id
             self._message = None
         self._wake_all()
 
@@ -317,6 +321,7 @@ class EncodeQueue:
             power["label"] = AFTER_QUEUE.get(power["action"], power["action"])
         return {
             "running": running,
+            "focus_root": self._focus,
             "current": currents[0] if currents else None,
             "currents": currents,
             "parallel": parallel,
@@ -349,7 +354,7 @@ class EncodeQueue:
                     slot.event.wait(timeout=2)
                     slot.event.clear()
                     continue
-                job = self.db.claim_next_job(include_encodes=running)
+                job = self.db.claim_next_job(include_encodes=running, root_id=self._focus)
                 if job is None:
                     self._check_finished()
                     slot.event.wait(timeout=2)
@@ -374,13 +379,20 @@ class EncodeQueue:
         with self._lock:
             if not self._running or any(s.current for s in self._slots):
                 return
-        if self.db.next_job(include_encodes=True):
+        focus = self._focus
+        if self.db.next_job(include_encodes=True, root_id=focus):
             return
         with self._lock:
             if not self._running or any(s.current for s in self._slots):
                 return
             self._running = False
-            self._message = {"kind": "ok", "text": "Kolejka zakończona – wszystkie pliki przetworzone."}
+            if focus is None:
+                self._message = {"kind": "ok", "text": "Kolejka zakończona – wszystkie pliki przetworzone."}
+            else:
+                root = self.db.get_root(focus) or {}
+                left = self.db.next_job(include_encodes=True) is not None
+                self._message = {"kind": "ok", "text": f"Udział {root.get('path', '')} zakończony – wszystkie jego pliki "
+                                 "przetworzone." + (" Zadania innych udziałów czekają w kolejce." if left else "")}
         self._schedule_power_action()
 
     # ------------------------------------------------------------------ po zakończeniu kolejki

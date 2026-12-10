@@ -689,7 +689,7 @@ function gyvt() {
                               include_extras: this.finishExtrasCount() > 0 });
         const added = r.copy + r.move + r.verify;
         if (r.extras || r.extras_dirs) { this._extrasWatching = true; this.pollExtras(); }
-        if (added && f.startQueue && !this.queue.running) await api("POST", "/api/queue/start");
+        if (added && f.startQueue && !this.queue.running) await api("POST", "/api/queue/start?root_id=" + f.rootId);
         this.closeFinish();
         await this.pollQueue();
         await this.loadShares();
@@ -785,6 +785,12 @@ function gyvt() {
       return `Szacunki z tabeli – po ${c.min_samples} zakodowanych plikach w danej rozdzielczości aplikacja przełączy się na Twoje realne wyniki.`;
     },
 
+    async startQueue() {
+      try {
+        await api("POST", "/api/queue/start" + (this.queueScoped() ? "?root_id=" + this.rootId : ""));
+        await this.pollQueue();
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
     async queueAction(action) {
       try { await api("POST", "/api/queue/" + action); await this.pollQueue(); }
       catch (e) { this.notify(e.message, "bad"); }

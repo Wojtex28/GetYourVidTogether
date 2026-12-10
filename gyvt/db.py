@@ -402,24 +402,31 @@ class Database:
             self._conn.commit()
         return {"added": added, "skipped": skipped}
 
-    def next_job(self, include_encodes: bool) -> dict | None:
-        """Próbki zawsze mają pierwszeństwo (są krótkie i działają też przy wstrzymanej kolejce)."""
+    def next_job(self, include_encodes: bool, root_id: int | None = None) -> dict | None:
+        """Próbki zawsze mają pierwszeństwo (są krótkie i działają też przy wstrzymanej kolejce).
+        root_id = kolejka „tylko ten udział”: pozostałe zadania czekają."""
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM jobs WHERE status='queued' AND kind='sample' ORDER BY position LIMIT 1"
             ).fetchone()
             if not row and include_encodes:
-                row = self._conn.execute(
-                    "SELECT * FROM jobs WHERE status='queued' AND kind IN ('encode','verify','copy','move') "
-                    "ORDER BY position LIMIT 1"
-                ).fetchone()
+                if root_id is None:
+                    row = self._conn.execute(
+                        "SELECT * FROM jobs WHERE status='queued' AND kind IN ('encode','verify','copy','move') "
+                        "ORDER BY position LIMIT 1"
+                    ).fetchone()
+                else:
+                    row = self._conn.execute(
+                        "SELECT j.* FROM jobs j JOIN files f ON f.id = j.file_id WHERE j.status='queued' "
+                        "AND j.kind IN ('encode','verify','copy','move') AND f.root_id=? ORDER BY j.position LIMIT 1",
+                        (root_id,)).fetchone()
         return dict(row) if row else None
 
-    def claim_next_job(self, include_encodes: bool) -> dict | None:
+    def claim_next_job(self, include_encodes: bool, root_id: int | None = None) -> dict | None:
         """Jak next_job, ale od razu oznacza zadanie jako 'running' – przy kilku równoległych
         stanowiskach dwa nie mogą wziąć tego samego pliku."""
         with self._lock:
-            job = self.next_job(include_encodes)
+            job = self.next_job(include_encodes, root_id)
             if job is None:
                 return None
             cur = self._conn.execute("UPDATE jobs SET status='running', started_at=? WHERE id=? AND status='queued'",
