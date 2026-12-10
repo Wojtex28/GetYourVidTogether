@@ -560,3 +560,7 @@ table.backups .actions { text-align: right; }
   background: #0b0d12; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere;
   font-family: ui-monospace, Consolas, monospace; color: var(--text);
 }
+
+/* ---- kolejka „tylko ten udział” (v0.9.4) */
+.focus-line { display: flex; align-items: center; gap: 6px; margin: 2px 0 2px; }
+.share-tag.mine { color: var(--ok); border-color: rgba(62,207,142,.45); }

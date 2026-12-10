@@ -1,5 +1,15 @@
 # Zmiany
 
+## v0.9.4 – 2026-12-10
+
+- **Kolejka dla jednego udziału.** W widoku „Bieżący udział” przycisk **Start – ten udział** koduje wyłącznie ten
+  udział; zadania innych udziałów czekają w kolejce. Po jego zakończeniu kolejka staje („Udział … zakończony”),
+  a „Po zakończeniu kolejki” (uśpij/wyłącz) zadziała właśnie wtedy. W widoku „Wszystkie udziały” **Start – wszystkie**
+  działa jak dotąd.
+- Pod stanem kolejki widać, co jest kodowane („Koduje: tylko …” / „wszystkie udziały po kolei”). Gdy kolejka koduje
+  inny udział, w widoku bieżącego jest przycisk **Koduj tylko ten udział** (pliki w trakcie zostaną dokończone).
+- „Dokończ archiwum…” z „uruchom kolejkę od razu” startuje kolejkę tylko dla tego udziału.
+
 ## v0.9.3 – 2026-12-10
 
 - **Uszkodzone oryginały są kodowane, a nie odrzucane.** ffmpeg dostaje `-max_error_rate 1.0` – uszkodzone klatki

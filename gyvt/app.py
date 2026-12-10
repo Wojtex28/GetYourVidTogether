@@ -388,8 +388,13 @@ def queue_verify_unverified(root_id: int | None = None):
 
 
 @app.post("/api/queue/start")
-def queue_start():
-    encode_queue.start()
+def queue_start(root_id: int | None = None):
+    """root_id = koduj tylko ten udział; bez = wszystkie udziały."""
+    if root_id is not None:
+        root = _root_or_404(root_id)
+        if root.get("closed_at"):
+            raise HTTPException(409, "Ten udział jest zakończony")
+    encode_queue.start(root_id)
     return encode_queue.status()
 
 
