@@ -120,7 +120,7 @@ def split_decode_errors(lines: list[str]) -> tuple[list[str], list[str]]:
 
 def source_audio_command(ffmpeg: str, path: str) -> list[str]:
     """Dekodowanie samego audio oryginału – żeby sprawdzić, czy błędy były tam już wcześniej."""
-    return [ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-i", path, "-map", "0:a?", "-vn",
+    return [ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-max_error_rate", "1.0", "-i", path, "-map", "0:a?", "-vn",
             "-f", "null", "-", "-progress", "pipe:1", "-nostats"]
 
 

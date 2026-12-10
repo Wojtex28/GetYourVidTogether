@@ -32,9 +32,9 @@ from typing import Any
 
 from . import analyzer, verify
 from .db import Database
-from .diagnostics import Diagnostics, _explain_error
+from .diagnostics import VIDEO_DECODER_ERR, Diagnostics, _explain_error
 from .encoding import (CONTAINERS, NAME_SUFFIX_PRESETS, QUALITY_PRESETS, STAGING_DIR_NAME, SUPPORTED_ENCODERS,
-                       build_command, choose_container, clean_suffix, is_inside, output_path, part_path, remove_quietly, resolve_output_dir,
+                       audio_repair_command, build_command, choose_container, clean_suffix, is_inside, output_path, part_path, remove_quietly, resolve_output_dir,
                        same_file)
 from .ffmpeg import ProbeError, find_binaries, popen, probe, run
 from .filetimes import copy_times, iso_utc, source_times
@@ -58,12 +58,17 @@ AFTER_QUEUE = {
 POWER_DELAY = 60  # sekund na anulowanie przed uśpieniem/wyłączeniem
 
 
+DAMAGED_VIDEO_MIN = 10  # od tylu błędów odczytu klatek oryginał uznajemy za uszkodzony (notatka w UI)
+AUDIO_INHERITED_PREFIX = "Oryginał ma uszkodzone fragmenty dźwięku"
+
+
 @dataclass
 class RunResult:
     returncode: int | None = None
     frames: int = 0
     lines: list[str] = field(default_factory=list)
     aborted: str | None = None  # None | "requeue" | "cancel"
+    video_decode_errors: int = 0  # błędy odczytu klatek oryginału (uszkodzone źródło)
 
 
 @dataclass
@@ -486,6 +491,8 @@ class EncodeQueue:
                 line = line.strip()
                 if line:
                     tail.append(line)
+                    if VIDEO_DECODER_ERR.match(line):
+                        res.video_decode_errors += 1
 
         err_thread = threading.Thread(target=read_stderr, daemon=True)
         err_thread.start()
@@ -568,6 +575,38 @@ class EncodeQueue:
             notes.append(f"Oryginał ma uszkodzone fragmenty dźwięku ({src_count} błędów dekodowania AAC) – "
                          "audio skopiowane bez zmian, tak samo jak w oryginale. Wideo bez błędów.")
         return [], None, notes
+
+    def _repair_audio(self, bins: Any, part: Path, f: dict, container: str, encoder: str,
+                      settings: dict, low_priority: bool) -> tuple[bool, str | None, list[str]]:
+        """Dźwięk z oryginału przekodowany do AAC (obraz bez zmian). Zwraca (udało się, przerwanie, uwagi).
+        Jeśli się nie uda – zostaje wersja z dźwiękiem skopiowanym 1:1 (jak w oryginale)."""
+        fixed_part = part.with_name(part.stem + ".audio" + part.suffix)  # nadal zawiera .gyvt-part
+        self._set_phase("audio-repair")
+        cmd = audio_repair_command(bins.ffmpeg, str(part), f["path"], str(fixed_part), f["probe"], container)
+        r = self._run_ffmpeg(cmd, float(f["duration"] or 1), low_priority)
+        if r.aborted:
+            remove_quietly(fixed_part)
+            return False, r.aborted, []
+        if r.returncode != 0 or not fixed_part.exists() or fixed_part.stat().st_size == 0:
+            remove_quietly(fixed_part)
+            reason = _explain_error("aac", "\n".join(r.lines), r.returncode or -1)
+            return False, None, [f"Naprawa dźwięku nie powiodła się ({reason[:120]}) – dźwięk zostaje skopiowany 1:1."]
+        # bez porównania z oryginałem: po przekodowaniu dźwięk ma być całkowicie czysty
+        problems, abort, _ = self._verify_file(bins, fixed_part, f["probe"], verify.expected_codec(encoder),
+                                               settings["verify_mode"], low_priority, src_path=None)
+        if abort:
+            remove_quietly(fixed_part)
+            return False, abort, []
+        if problems:
+            remove_quietly(fixed_part)
+            return False, None, [f"Naprawa dźwięku nie przeszła weryfikacji ({'; '.join(problems)[:120]}) – "
+                                 "dźwięk zostaje skopiowany 1:1."]
+        try:
+            os.replace(fixed_part, part)
+        except OSError as exc:
+            remove_quietly(fixed_part)
+            return False, None, [f"Naprawa dźwięku nie powiodła się ({exc}) – dźwięk zostaje skopiowany 1:1."]
+        return True, None, ["Oryginał ma uszkodzony dźwięk – przekodowano go do AAC, w wyniku dźwięk jest bez błędów."]
 
     def _verify_existing(self, job: dict, f: dict, bins: Any) -> None:
         """Weryfikacja wyniku zakodowanego wcześniej (np. w v0.2 bez weryfikacji)."""
@@ -704,6 +743,9 @@ class EncodeQueue:
 
         fps = r.frames / encode_wall if encode_wall > 0 and r.frames else None
         out_size = part.stat().st_size
+        if r.video_decode_errors >= DAMAGED_VIDEO_MIN and not is_sample:
+            notes.append(f"Oryginał ma uszkodzone klatki obrazu ({r.video_decode_errors} błędów odczytu) – zakodowano to, "
+                         "co dało się odczytać (tak jak pokazuje odtwarzacz). Wynik to czysty plik bez błędów.")
 
         if is_sample:
             try:
@@ -721,9 +763,18 @@ class EncodeQueue:
         # --- weryfikacja przed nadaniem właściwej nazwy
         problems, abort, vnotes = self._verify_file(bins, part, f["probe"], verify.expected_codec(encoder),
                                                     settings["verify_mode"], low_priority, src_path=f["path"])
-        notes += vnotes
         if abort:
             return self._handle_abort(job, abort, part)
+        if not problems and any(n.startswith(AUDIO_INHERITED_PREFIX) for n in vnotes):
+            # oryginał ma uszkodzony dźwięk – zamiast kopiować uszkodzenia, przekoduj dźwięk do czystego AAC
+            fixed, abort, fix_notes = self._repair_audio(bins, part, f, container, encoder, settings, low_priority)
+            if abort:
+                return self._handle_abort(job, abort, part)
+            if fixed:
+                vnotes = [n for n in vnotes if not n.startswith(AUDIO_INHERITED_PREFIX)]
+                out_size = part.stat().st_size
+            vnotes += fix_notes
+        notes += vnotes
         now = time.time()
         if problems:
             remove_quietly(part)

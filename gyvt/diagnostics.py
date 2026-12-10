@@ -111,6 +111,7 @@ _HINTS = [
 _DECODER_NOISE = re.compile(
     r"^\[(h264|hevc|mpeg4|mpeg2video|vp8|vp9|av1|libdav1d|aac|mp3|mp3float|opus|ac3|eac3|flac|mjpeg) @ [^\]]*\]"
     r"|^\s*Last message repeated")
+VIDEO_DECODER_ERR = re.compile(r"^\[(h264|hevc|mpeg4|mpeg2video|vp8|vp9|av1|libdav1d|mjpeg) @ ")
 _GENERIC = re.compile(r"Conversion failed|Task finished with error code|Terminating thread with return code|"
                       r"Nothing was written into output file|^Exiting normally", re.I)
 _ERROR_WORDS = ("error", "failed", "invalid", "cannot", "could not", "unable", "not supported", "conversion failed")

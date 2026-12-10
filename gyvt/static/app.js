@@ -723,6 +723,7 @@ function gyvt() {
       if (c.kind === "copy") return "KOPIOWANIE";
       if (c.kind === "move") return "PRZENOSZENIE";
       if (c.phase === "verify-source") return "SPRAWDZAM AUDIO ORYGINAŁU";
+      if (c.phase === "audio-repair") return "NAPRAWIAM DŹWIĘK";
       return c.phase === "verify" ? "WERYFIKACJA" : "KODOWANIE";
     },
 

@@ -871,7 +871,7 @@
                   <td>
                     <span class="pill" :class="jobRowClass(j)" x-text="jobStatusLabel(j)"></span>
                     <div class="small bad-text err" x-show="j.error" x-text="j.error"></div>
-                    <template x-for="n in (j.notes || []).filter(n => n.startsWith('Oryginał ma uszkodzone'))">
+                    <template x-for="n in (j.notes || []).filter(n => n.startsWith('Oryginał') || n.startsWith('Naprawa dźwięku'))">
                       <div class="small warn-text err" x-text="n"></div>
                     </template>
                   </td>
