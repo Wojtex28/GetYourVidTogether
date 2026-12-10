@@ -65,6 +65,7 @@ function gyvt() {
     finish: { open: false, rootId: null, path: "", data: null, error: "", includePending: false, includeExtras: true, startQueue: true, busy: false },
     extrasCopy: { running: false, errors: [] },
     overview: null,
+    logView: { open: false, data: null },
     queueScope: (() => { try { return localStorage.getItem("gyvt.queueScope") || "current"; } catch (_) { return "current"; } })(),
     shares: [],
     newShare: "",
@@ -827,6 +828,38 @@ function gyvt() {
       } catch (e) { this.notify(e.message, "bad"); }
     },
 
+    async showLog(j) {
+      this.logView = { open: true, data: null };
+      try { this.logView.data = await api("GET", `/api/queue/jobs/${j.id}/log`); }
+      catch (e) { this.logView.data = { log_tail: e.message }; }
+      // właściwy powód jest na końcu logu
+      this.$nextTick(() => { const el = document.querySelector(".log-pre"); if (el) el.scrollTop = el.scrollHeight; });
+    },
+    async copyLog() {
+      const d = this.logView.data;
+      if (!d) return;
+      const text = `${d.rel_path}\n${d.error || ""}\n\n${d.log_tail || ""}`;
+      try { await navigator.clipboard.writeText(text); this.notify("Skopiowano log do schowka."); }
+      catch (_) { this.notify("Nie udało się skopiować – zaznacz tekst ręcznie.", "warn"); }
+    },
+    async copyUnchanged(j) {
+      try {
+        const r = await api("POST", "/api/queue/add", { file_ids: [j.file_id], kind: "copy" });
+        await this.pollQueue();
+        this.notify(r.added ? "Oryginał trafi do archiwum bez zmian." : "Ten plik już jest kopiowany albo skopiowany.");
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+    async copyFailed() {
+      const scoped = this.queueScoped();
+      if (!confirm("Skopiować do archiwum bez zmian oryginały, których kompresja się nie udała" +
+                   (scoped ? " (w tym udziale)" : " (we wszystkich udziałach)") + "?\n\n" +
+                   "Archiwum dostanie oryginał zamiast wersji po kompresji. „Ponów wszystkie nieudane” będzie je potem pomijać.")) return;
+      try {
+        const r = await api("POST", "/api/queue/copy-failed" + (scoped ? "?root_id=" + this.rootId : ""));
+        await this.pollQueue();
+        this.notify(`Do skopiowania bez zmian: ${r.added}` + (this.queue.running ? "" : ". Kliknij Start."));
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
     async retryFailed() {
       try {
         const r = await api("POST", "/api/queue/retry-failed");

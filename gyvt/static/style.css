@@ -552,3 +552,11 @@ table.backups .actions { text-align: right; }
 .ov-tile strong { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
 .ov-tile.main { border-color: rgba(62,207,142,.35); background: linear-gradient(135deg, rgba(62,207,142,.08), var(--panel-2)); }
 .ov-tile.main strong { font-size: 1.6rem; }
+
+/* ---- log zadania (v0.9.3) */
+.modal.wide { width: min(1000px, 100%); }
+.log-pre {
+  margin: 0; padding: 10px 12px; max-height: 55vh; overflow: auto; font-size: .78rem; line-height: 1.45;
+  background: #0b0d12; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-family: ui-monospace, Consolas, monospace; color: var(--text);
+}

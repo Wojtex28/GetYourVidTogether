@@ -112,6 +112,10 @@ MIGRATIONS: list[str] = [
     ALTER TABLE roots ADD COLUMN closed_at REAL;
     ALTER TABLE roots ADD COLUMN closed_json TEXT;
     """,
+    # v6 – końcówka logu ffmpeg przy nieudanym zadaniu (żeby było widać prawdziwą przyczynę)
+    """
+    ALTER TABLE jobs ADD COLUMN log_tail TEXT;
+    """,
 ]
 
 JOB_ACTIVE = ("queued", "running")
@@ -480,6 +484,7 @@ class Database:
             d = dict(r)
             d["notes"] = json.loads(d.pop("notes_json") or "[]")
             d.pop("command", None)
+            d["has_log"] = bool(d.pop("log_tail", None))
             out.append(d)
         return {"jobs": out, "queued_total": queued_total, "finished_total": finished_total,
                 "queued_total_all": queued_all}
@@ -555,6 +560,13 @@ class Database:
                 "ORDER BY id DESC LIMIT 1", (file_id, *kinds)).fetchone()
         return dict(row) if row else None
 
+    def job_log(self, job_id: int) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT j.id, j.kind, j.status, j.error, j.log_tail, j.command, f.rel_path FROM jobs j "
+                "JOIN files f ON f.id = j.file_id WHERE j.id=?", (job_id,)).fetchone()
+        return dict(row) if row else None
+
     def overview_stats(self) -> dict[str, Any]:
         """Podsumowanie wszystkich udziałów: oszczędność i czas pracy (zakładka Udziały)."""
         sql = f"""
@@ -621,7 +633,8 @@ class Database:
                              OR (c.kind = 'copy' AND c.status = 'done') THEN 1 ELSE 0 END) AS ready,
                    SUM(CASE WHEN j.status IN ('queued','running') OR c.status IN ('queued','running')
                             THEN 1 ELSE 0 END) AS queued,
-                   SUM(CASE WHEN j.status = 'failed' OR (j.status = 'done' AND j.verify_status = 'failed')
+                   SUM(CASE WHEN (j.status = 'failed' OR (j.status = 'done' AND j.verify_status = 'failed'))
+                             AND NOT (COALESCE(c.kind, '') = 'copy' AND COALESCE(c.status, '') = 'done')
                             THEN 1 ELSE 0 END) AS problems,
                    COALESCE(SUM(CASE WHEN j.status = 'done' AND j.verify_status = 'passed'
                                      THEN f.size - j.out_size ELSE 0 END), 0) AS saved,

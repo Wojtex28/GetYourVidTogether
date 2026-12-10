@@ -1,5 +1,18 @@
 # Zmiany
 
+## v0.9.3 – 2026-12-10
+
+- **Uszkodzone oryginały.** Gdy ffmpeg nie odczyta więcej niż 2/3 klatek obrazu oryginału, przerywa (kod 69).
+  Zamiast pierwszej z setek linii dekodera („no frame!”, „cabac_init_idc overflow”…) aplikacja pokazuje teraz:
+  „Oryginał jest mocno uszkodzony – nie da się odczytać ok. N% klatek obrazu”.
+- **Prawdziwa przyczyna błędu**: opis bierze komunikat enkodera albo ostatni konkretny błąd, pomija szum dekodera
+  oryginału i ogólniki („Conversion failed!”); podpowiedź „Brak obsługi 10-bit” już nie pojawia się przez przypadek.
+- **Log ffmpeg** przy każdym nieudanym kodowaniu (przycisk „Log” w Kolejce, ostatnie 60 linii, kopiowanie do schowka).
+- **Kopiuj bez zmian** dla nieudanych kodowań – pojedynczo w Kolejce, zbiorczo („Skopiuj nieudane bez zmian”) i w
+  Archiwum docelowym („Kodowanie nieudane”). Archiwum dostaje oryginał bez zmian, udział może być kompletny,
+  a „Ponów wszystkie nieudane” takie pliki pomija.
+- Baza: migracja v6 (`jobs.log_tail`).
+
 ## v0.9.2 – 2026-12-07
 
 - **Udziały: podsumowanie wszystkich udziałów** nad kartami – odzyskane miejsce (przed → po, %), nagrania w archiwum

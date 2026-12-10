@@ -369,7 +369,7 @@ def queue_status(since: float | None = None, root_id: int | None = None):
 
 @app.post("/api/queue/add")
 def queue_add(req: QueueAddRequest):
-    if req.kind not in ("encode", "sample", "verify"):
+    if req.kind not in ("encode", "sample", "verify", "copy"):
         raise HTTPException(400, "Nieznany rodzaj zadania")
     if db.closed_file_ids(req.file_ids):
         raise HTTPException(409, "Część nagrań należy do zakończonego udziału – nie dodaję ich do kolejki")
@@ -403,6 +403,28 @@ def queue_pause():
 def queue_stop_current():
     encode_queue.stop_current()
     return encode_queue.status()
+
+
+@app.get("/api/queue/jobs/{job_id}/log")
+def queue_job_log(job_id: int):
+    j = db.job_log(job_id)
+    if not j:
+        raise HTTPException(404, "Nie ma takiego zadania")
+    return j
+
+
+@app.post("/api/queue/copy-failed")
+def queue_copy_failed(root_id: int | None = None):
+    """Nieudane kodowania (np. mocno uszkodzone oryginały) → kopia oryginału bez zmian do archiwum."""
+    ids = [f["id"] for f in (db.list_files(root_id) if root_id is not None else
+                             [x for r in db.list_roots() if not r.get("closed_at") for x in db.list_files(r["id"])])
+           if f.get("job_status") == "failed"
+           and not (f.get("archive_kind") == "copy" and f.get("archive_status") in ("done", "queued", "running"))]
+    if db.closed_file_ids(ids):
+        raise HTTPException(409, "Ten udział jest zakończony")
+    res = db.add_jobs(ids, "copy")
+    encode_queue.notify_added(ids)
+    return res
 
 
 @app.post("/api/queue/retry-failed")

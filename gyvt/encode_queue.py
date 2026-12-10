@@ -257,9 +257,12 @@ class EncodeQueue:
     def retry_failed(self) -> int:
         """Ponawia wszystkie nieudane kodowania (ostatnie zadanie każdego pliku)."""
         with self.db._lock:
+            # pomijamy pliki, których oryginał już skopiowano do archiwum bez zmian (albo właśnie się kopiuje)
             rows = self.db._conn.execute(
                 """SELECT j.id FROM jobs j WHERE j.kind = 'encode' AND j.status = 'failed'
-                   AND j.id = (SELECT MAX(id) FROM jobs WHERE file_id = j.file_id AND kind = 'encode')""").fetchall()
+                   AND j.id = (SELECT MAX(id) FROM jobs WHERE file_id = j.file_id AND kind = 'encode')
+                   AND NOT EXISTS (SELECT 1 FROM jobs c WHERE c.file_id = j.file_id AND c.kind = 'copy'
+                                   AND c.status IN ('done','queued','running'))""").fetchall()
         for (job_id,) in rows:
             self.retry_job(job_id)
         return len(rows)
@@ -689,6 +692,7 @@ class EncodeQueue:
             error = _explain_error(encoder, "\n".join(lines), r.returncode)
             encoder_broken = any("Error while opening encoder" in l for l in lines)
             self._fail(job, error)
+            self.db.update_job(job["id"], log_tail="\n".join(list(lines)[-60:] + [f"(kod wyjścia {r.returncode})"]))
             if encoder_broken:  # kolejne pliki skończyłyby się tak samo
                 with self._lock:
                     self._running = False
