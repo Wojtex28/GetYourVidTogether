@@ -1,5 +1,12 @@
 # Zmiany
 
+## v0.9.5 – 2026-12-11
+
+- Poprawka weryfikacji: linia ffmpeg „Last message repeated N times” (bez znacznika strumienia) była liczona jako
+  błąd obrazu i odrzucała plik („Weryfikacja nieudana: Błędy dekodowania: Last message repeated 1 times”).
+  Teraz należy do poprzedniego komunikatu – przy uszkodzonym dźwięku oryginału plik przechodzi naprawę dźwięku
+  jak pozostałe.
+
 ## v0.9.4 – 2026-12-10
 
 - **Kolejka dla jednego udziału.** W widoku „Bieżący udział” przycisk **Start – ten udział** koduje wyłącznie ten
