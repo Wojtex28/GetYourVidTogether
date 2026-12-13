@@ -45,7 +45,9 @@ SAMPLE_SECONDS = 20.0
 FREE_SPACE_MARGIN = 512 * 1024 * 1024  # zapas na dysku docelowym ponad szacowany rozmiar
 
 MAX_PARALLEL = 3
-DEFAULT_SETTINGS = {"encoder": "auto", "quality": "balanced", "low_priority": True,
+CPU_SLOT_INDEX = 9  # stanowisko „dodatkowe kodowanie na procesorze”
+CPU_ENCODER = "libsvtav1"
+DEFAULT_SETTINGS = {"encoder": "auto", "quality": "balanced", "low_priority": True, "cpu_extra": False,
                     "container": "mp4", "verify_mode": "full", "parallel": "auto", "after_queue": "none",
                     "name_suffix": ""}
 
@@ -79,6 +81,7 @@ class Slot:
     proc: subprocess.Popen | None = None
     abort: str | None = None  # None | "requeue" | "cancel"
     event: threading.Event = field(default_factory=threading.Event)  # "jest nowa praca"
+    cpu: bool = False  # dodatkowe stanowisko na procesorze (SVT-AV1) obok enkodera karty
 
 
 class EncodeQueue:
@@ -95,7 +98,7 @@ class EncodeQueue:
         # (czas, id pliku) – UI dociąga tylko pliki, które się zmieniły, zamiast całej listy.
         self._changes: deque[tuple[float, int]] = deque(maxlen=5000)
         self._tls = threading.local()
-        self._slots = [Slot(i) for i in range(MAX_PARALLEL)]
+        self._slots = [Slot(i) for i in range(MAX_PARALLEL)] + [Slot(CPU_SLOT_INDEX, cpu=True)]
         self.on_encode_done = None  # wywoływane po każdym udanym kodowaniu (kalibracja szacunków)
 
         for job in db.reset_interrupted():
@@ -189,6 +192,8 @@ class EncodeQueue:
                 clean[key] = values[key]
         if "low_priority" in values:
             clean["low_priority"] = bool(values["low_priority"])
+        if "cpu_extra" in values:
+            clean["cpu_extra"] = bool(values["cpu_extra"])
         if "parallel" in values:
             if str(values["parallel"]) not in ("auto", *[str(i) for i in range(1, MAX_PARALLEL + 1)]):
                 raise ValueError("Nieprawidłowa liczba równoległych kodowań")
@@ -218,6 +223,19 @@ class EncodeQueue:
             return None, False, f"Enkoder {chosen} nie działa na tym komputerze (zakładka Diagnostyka)"
         ten_bit = entry.get("ten_bit", True) if entry else True
         return chosen, ten_bit, None
+
+    def cpu_extra_state(self) -> tuple[bool, str | None]:
+        """(czy stanowisko procesora działa, powód jeśli nie). Ma sens tylko obok enkodera karty."""
+        enc = self.resolve_encoder()[0] or ""
+        if not enc or enc == CPU_ENCODER:
+            return False, "Kodowanie i tak idzie na procesorze (SVT-AV1) – dodatkowe stanowisko nic nie da."
+        entry = {e["name"]: e for e in self._diag().get("encoders", [])}.get(CPU_ENCODER)
+        if entry is not None and not entry.get("works"):
+            return False, "SVT-AV1 nie działa na tym komputerze (zakładka Diagnostyka)."
+        return True, None
+
+    def cpu_extra_active(self) -> bool:
+        return bool(self.settings().get("cpu_extra")) and self.cpu_extra_state()[0]
 
     # ------------------------------------------------------------------ sterowanie
     def start(self, root_id: int | None = None) -> None:
@@ -316,12 +334,16 @@ class EncodeQueue:
             if etas:
                 eta_total += max(etas)
         enc, ten_bit, warn = self.resolve_encoder()
+        cpu_ok, cpu_reason = self.cpu_extra_state()
         if power:
             power["seconds_left"] = max(0, int(power["at"] - time.time()))
             power["label"] = AFTER_QUEUE.get(power["action"], power["action"])
         return {
             "running": running,
             "focus_root": self._focus,
+            "cpu_extra_available": cpu_ok,
+            "cpu_extra_reason": cpu_reason,
+            "cpu_extra_active": bool(self.settings().get("cpu_extra")) and cpu_ok,
             "current": currents[0] if currents else None,
             "currents": currents,
             "parallel": parallel,
@@ -350,11 +372,19 @@ class EncodeQueue:
                     running = self._running
                 # Stanowiska powyżej ustawionej liczby równoległych kodowań czekają.
                 # Pierwsze stanowisko obsługuje też próbki, gdy kolejka jest wstrzymana.
-                if slot.index >= self.parallel() or (slot.index > 0 and not running):
+                if slot.cpu:
+                    idle = not running or not self.cpu_extra_active()
+                else:
+                    idle = slot.index >= self.parallel() or (slot.index > 0 and not running)
+                if idle:
                     slot.event.wait(timeout=2)
                     slot.event.clear()
                     continue
-                job = self.db.claim_next_job(include_encodes=running, root_id=self._focus)
+                if slot.cpu:  # procesor bierze tylko kodowania – próbki/kopie/weryfikacje zostają dla reszty
+                    job = self.db.claim_next_job(include_encodes=True, root_id=self._focus,
+                                                 kinds=("encode",), with_samples=False)
+                else:
+                    job = self.db.claim_next_job(include_encodes=running, root_id=self._focus)
                 if job is None:
                     self._check_finished()
                     slot.event.wait(timeout=2)
@@ -666,7 +696,10 @@ class EncodeQueue:
         }
 
     def _encode(self, job: dict, f: dict, bins: Any) -> None:
-        encoder, ten_bit, warn = self.resolve_encoder()
+        if self._slot.cpu:
+            encoder, ten_bit, warn = CPU_ENCODER, True, None
+        else:
+            encoder, ten_bit, warn = self.resolve_encoder()
         if not encoder:
             return self._pause_with(job, warn or "Brak działającego enkodera")
         settings = self.settings()

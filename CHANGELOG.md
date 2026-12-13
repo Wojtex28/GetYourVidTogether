@@ -1,5 +1,14 @@
 # Zmiany
 
+## v0.10.0 – 2026-12-13
+
+- **Dodatkowe kodowanie na procesorze.** Nowe ustawienie pod „Niski priorytet”: osobne stanowisko kolejki koduje
+  jeszcze jeden plik naraz enkoderem SVT-AV1 na procesorze, równolegle z kodowaniami na karcie (NVENC). Bierze
+  wyłącznie kodowania (próbki, kopie i weryfikacje zostają dla pozostałych), respektuje „tylko ten udział” i niski
+  priorytet. Dostępne tylko, gdy główny enkoder to karta i SVT-AV1 działa (Diagnostyka).
+- **Znaczek CPU** przy nagraniach zakodowanych na procesorze – w Nagraniach (pod statusem), w liście zadań
+  i na karcie bieżącego kodowania („PROCESOR”); w podsumowaniu Udziałów „w tym N na procesorze”.
+
 ## v0.9.5 – 2026-12-11
 
 - Poprawka weryfikacji: linia ffmpeg „Last message repeated N times” (bez znacznika strumienia) była liczona jako

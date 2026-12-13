@@ -564,3 +564,12 @@ table.backups .actions { text-align: right; }
 /* ---- kolejka „tylko ten udział” (v0.9.4) */
 .focus-line { display: flex; align-items: center; gap: 6px; margin: 2px 0 2px; }
 .share-tag.mine { color: var(--ok); border-color: rgba(62,207,142,.45); }
+
+/* ---- kodowanie na procesorze (v0.10) */
+.cpu-tag {
+  display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 5px; font-size: .68rem; font-weight: 700;
+  letter-spacing: .04em; color: #f0b450; background: rgba(240,180,80,.12); border: 1px solid rgba(240,180,80,.4);
+  vertical-align: middle; white-space: nowrap;
+}
+label.check.disabled { opacity: .55; }
+td.c-status .cpu-tag { display: table; margin: 3px 0 0; }

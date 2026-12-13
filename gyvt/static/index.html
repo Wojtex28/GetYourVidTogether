@@ -107,7 +107,7 @@
           <div class="ov-tile">
             <span class="label">Nagrania w archiwum</span>
             <strong x-text="(overview.encoded + overview.copied) + ' z ' + overview.files"></strong>
-            <span class="small muted" x-text="overview.encoded + ' skompresowanych · ' + overview.copied + ' bez zmian'"></span>
+            <span class="small muted" x-text="overview.encoded + ' skompresowanych' + (overview.encoded_cpu ? ' (w tym ' + overview.encoded_cpu + ' na procesorze)' : '') + ' · ' + overview.copied + ' bez zmian'"></span>
           </div>
           <div class="ov-tile">
             <span class="label">Czas kodowania</span>
@@ -477,6 +477,8 @@
                     <template x-if="f.status !== 'scanned'">
                       <span class="pill" :class="jobClass(f)" x-text="jobLabel(f)" :title="f.verify_error || f.job_error || ''"></span>
                     </template>
+                    <span class="cpu-tag" x-show="f.job_encoder === 'libsvtav1' && f.job_status"
+                          title="Zakodowane na procesorze (SVT-AV1)">CPU</span>
                   </td>
                 </tr>
               </template>
@@ -741,6 +743,7 @@
           <div class="bar"><div :style="'width:' + ((c.progress || 0) * 100) + '%'"></div></div>
           <div class="row small muted current-meta">
             <span x-show="c.encoder" x-text="c.encoder + ' · ' + qualityLabel(c.quality)"></span>
+            <span class="cpu-tag" x-show="c.encoder === 'libsvtav1'" title="Dodatkowe kodowanie na procesorze">PROCESOR</span>
             <span x-show="c.rate" x-text="fmtBytes(c.rate) + '/s'"></span>
             <span x-show="c.fps" x-text="Math.round(c.fps) + ' fps'"></span>
             <span x-show="c.speed" x-text="nf2(c.speed) + '× czasu rzeczywistego'"></span>
@@ -833,6 +836,15 @@
           <input type="checkbox" x-model="settingsForm.low_priority" @change="saveSettings()">
           Niski priorytet (komputer zostaje używalny podczas kodowania)
         </label>
+        <label class="check small" :class="{disabled: !queue.cpu_extra_available}">
+          <input type="checkbox" x-model="settingsForm.cpu_extra" @change="saveSettings()" :disabled="!queue.cpu_extra_available">
+          Dodatkowe kodowanie na procesorze (SVT-AV1) – jeszcze jeden plik naraz, obok karty
+        </label>
+        <p class="small muted" x-show="queue.cpu_extra_available"
+           x-text="settingsForm.cpu_extra
+             ? 'Procesor koduje osobny plik równolegle z kartą – kolejka idzie szybciej, komputer jest mocniej obciążony. Pliki z procesora mają znaczek CPU (zwykle są też trochę mniejsze).'
+             : 'Twój procesor przy kodowaniu na karcie w większości się nudzi – to ustawienie daje mu osobny plik do zrobienia.'"></p>
+        <p class="small muted" x-show="!queue.cpu_extra_available && queue.cpu_extra_reason" x-text="queue.cpu_extra_reason"></p>
         <p class="small bad-text" x-show="queue.encoder_warning" x-text="queue.encoder_warning"></p>
         <p class="small muted" x-text="calibrationText()"></p>
         <p class="small muted">
@@ -885,7 +897,8 @@
                       <div class="small warn-text err" x-text="n"></div>
                     </template>
                   </td>
-                  <td class="small muted" x-text="j.encoder ? j.encoder + ' · ' + qualityLabel(j.quality) : '—'"></td>
+                  <td class="small muted"><span x-text="j.encoder ? j.encoder + ' · ' + qualityLabel(j.quality) : '—'"></span>
+                    <span class="cpu-tag" x-show="j.encoder === 'libsvtav1'" title="Zakodowane na procesorze (SVT-AV1)">CPU</span></td>
                   <td class="num" x-text="fmtBytes(j.source_size)"></td>
                   <td class="num" x-text="j.kind === 'encode' && j.out_size ? fmtBytes(j.out_size) : (j.kind === 'sample' && j.status === 'done' ? fmtBytes(j.sample_est_size) + '*' : '')"></td>
                   <td class="num">
