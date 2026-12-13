@@ -1,5 +1,13 @@
 # Zmiany
 
+## v0.10.1 – 2026-12-13
+
+- **Kodowanie na procesorze używa też rdzeni P.** Windows 11 traktował ffmpeg (proces bez okna) jak zadanie w tle
+  i włączał mu oszczędzanie energii (EcoQoS) – na i7-14700KF SVT-AV1 pracował wtedy tylko na 12 rdzeniach E,
+  nawet bez „Niskiego priorytetu”. Gdy „Niski priorytet” jest wyłączony, aplikacja prosi teraz system o wyłączenie
+  tego dławienia dla ffmpeg (`SetProcessInformation` / ProcessPowerThrottling). Z włączonym „Niskim priorytetem”
+  zostaje jak dotąd – rdzenie P wolne dla Ciebie.
+
 ## v0.10.0 – 2026-12-13
 
 - **Dodatkowe kodowanie na procesorze.** Nowe ustawienie pod „Niski priorytet”: osobne stanowisko kolejki koduje

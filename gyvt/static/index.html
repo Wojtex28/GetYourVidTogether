@@ -834,7 +834,7 @@
         </p>
         <label class="check small">
           <input type="checkbox" x-model="settingsForm.low_priority" @change="saveSettings()">
-          Niski priorytet (komputer zostaje używalny podczas kodowania)
+          Niski priorytet (komputer zostaje używalny podczas kodowania; kodowanie na procesorze idzie wtedy głównie na rdzeniach E)
         </label>
         <label class="check small" :class="{disabled: !queue.cpu_extra_available}">
           <input type="checkbox" x-model="settingsForm.cpu_extra" @change="saveSettings()" :disabled="!queue.cpu_extra_available">
