@@ -128,6 +128,11 @@ def _explain_error(encoder: str, stderr: str, code: int) -> str:
         return (f"Oryginał jest mocno uszkodzony – nie da się odczytać ok. {round(float(m.group(1)) * 100)}% klatek "
                 "obrazu. Najbezpieczniej skopiować go do archiwum bez zmian.")
 
+    # 2) uszkodzone informacje o kolorach w oryginale (swscale odmawia konwersji)
+    if any("swscaler" in l and "Unsupported input" in l for l in lines):
+        return ("Oryginał ma w uszkodzonych klatkach nieprawidłowe informacje o kolorach i konwersja obrazu "
+                "się nie udała. Spróbuj „Ponów” (nowa wersja aplikacji to omija) albo skopiuj oryginał bez zmian.")
+
     # 2) rozdzielczość/format obrazu zmienia się w trakcie nagrania (np. gra w oknie)
     changes = [l for l in lines if "Reconfiguring filter graph because video parameters changed" in l]
     if changes:
