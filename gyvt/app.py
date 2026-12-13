@@ -124,6 +124,7 @@ class SettingsRequest(BaseModel):
     encoder: str | None = None
     quality: str | None = None
     low_priority: bool | None = None
+    cpu_extra: bool | None = None
     container: str | None = None
     verify_mode: str | None = None
     parallel: str | int | None = None

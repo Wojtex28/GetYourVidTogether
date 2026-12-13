@@ -104,17 +104,30 @@ AUDIO_DECODERS = ("aac", "mp3", "mp3float", "opus", "libopus", "ac3", "eac3", "f
                   "pcm_s16le", "pcm_s24le", "truehd", "dts", "dca")
 
 
+REPEAT_RE = re.compile(r"^\s*Last message repeated \d+ times?\s*$", re.I)
+
+
 def split_decode_errors(lines: list[str]) -> tuple[list[str], list[str]]:
     """Dzieli błędy dekodowania na (audio, reszta). Audio jest kopiowane 1:1 z oryginału, więc
-    jego błędy mogą być odziedziczone – sprawdzamy je osobno, porównując z oryginałem."""
+    jego błędy mogą być odziedziczone – sprawdzamy je osobno, porównując z oryginałem.
+    „Last message repeated N times” nie ma znacznika strumienia – należy do poprzedniej linii."""
     audio, other = [], []
+    prev: list[str] | None = None
     for line in lines:
         low = line.strip().lower()
-        if not low or any(n in low for n in TIMESTAMP_NOISE):
+        if not low:
+            continue
+        if REPEAT_RE.match(low):
+            if prev is not None:  # powtórzenie poprzedniego błędu – ta sama kategoria
+                prev.append(line)
+            continue
+        if any(n in low for n in TIMESTAMP_NOISE):
+            prev = None
             continue
         is_audio = "aist#" in low or any(low.startswith(f"[{c} @") or f"dec:{c} @" in low or f"/{c} @" in low
                                          for c in AUDIO_DECODERS)
-        (audio if is_audio else other).append(line)
+        prev = audio if is_audio else other
+        prev.append(line)
     return audio, other
 
 
@@ -128,7 +141,7 @@ def summarize_decode_errors(lines: list[str]) -> str | None:
     """ffmpeg z -v error wypisuje wyłącznie błędy – poza szumem o znacznikach czasu każda linia to problem."""
     # "[NULL @ 0x55a4…] Błąd" → "Błąd" – adres w pamięci nic nie mówi
     useful = [re.sub(r"^\[[^\]]*@ 0x[0-9a-fA-F]+\]\s*", "", l.strip()) for l in lines
-              if l.strip() and not any(n in l.lower() for n in TIMESTAMP_NOISE)]
+              if l.strip() and not any(n in l.lower() for n in TIMESTAMP_NOISE) and not REPEAT_RE.match(l)]
     if not useful:
         return None
     more = f" (+{len(useful) - 2} kolejnych)" if len(useful) > 2 else ""

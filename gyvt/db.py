@@ -128,7 +128,7 @@ LIST_COLUMNS = (
     "f.sample_est_size, f.sample_fps, f.sample_at, f.sample_encoder, f.sample_quality, "
     "j.id AS job_id, j.status AS job_status, j.output_path AS job_output, j.out_size AS job_out_size, "
     "j.error AS job_error, j.verify_status, j.verify_error, j.container AS job_container, "
-    "j.notes_json AS job_notes_json, "
+    "j.notes_json AS job_notes_json, j.encoder AS job_encoder, "
     "s.status AS sample_status, "
     "c.kind AS archive_kind, c.status AS archive_status, c.output_path AS archive_output, c.error AS archive_error"
 )
@@ -402,31 +402,38 @@ class Database:
             self._conn.commit()
         return {"added": added, "skipped": skipped}
 
-    def next_job(self, include_encodes: bool, root_id: int | None = None) -> dict | None:
+    def next_job(self, include_encodes: bool, root_id: int | None = None,
+                 kinds: tuple[str, ...] = ("encode", "verify", "copy", "move"),
+                 with_samples: bool = True) -> dict | None:
         """Próbki zawsze mają pierwszeństwo (są krótkie i działają też przy wstrzymanej kolejce).
-        root_id = kolejka „tylko ten udział”: pozostałe zadania czekają."""
+        root_id = kolejka „tylko ten udział”: pozostałe zadania czekają.
+        kinds/with_samples – stanowisko procesora bierze wyłącznie kodowania."""
+        kind_sql = ",".join("?" * len(kinds))
         with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM jobs WHERE status='queued' AND kind='sample' ORDER BY position LIMIT 1"
-            ).fetchone()
+            row = None
+            if with_samples:
+                row = self._conn.execute(
+                    "SELECT * FROM jobs WHERE status='queued' AND kind='sample' ORDER BY position LIMIT 1"
+                ).fetchone()
             if not row and include_encodes:
                 if root_id is None:
                     row = self._conn.execute(
-                        "SELECT * FROM jobs WHERE status='queued' AND kind IN ('encode','verify','copy','move') "
-                        "ORDER BY position LIMIT 1"
-                    ).fetchone()
+                        f"SELECT * FROM jobs WHERE status='queued' AND kind IN ({kind_sql}) ORDER BY position LIMIT 1",
+                        kinds).fetchone()
                 else:
                     row = self._conn.execute(
-                        "SELECT j.* FROM jobs j JOIN files f ON f.id = j.file_id WHERE j.status='queued' "
-                        "AND j.kind IN ('encode','verify','copy','move') AND f.root_id=? ORDER BY j.position LIMIT 1",
-                        (root_id,)).fetchone()
+                        f"SELECT j.* FROM jobs j JOIN files f ON f.id = j.file_id WHERE j.status='queued' "
+                        f"AND j.kind IN ({kind_sql}) AND f.root_id=? ORDER BY j.position LIMIT 1",
+                        (*kinds, root_id)).fetchone()
         return dict(row) if row else None
 
-    def claim_next_job(self, include_encodes: bool, root_id: int | None = None) -> dict | None:
+    def claim_next_job(self, include_encodes: bool, root_id: int | None = None,
+                       kinds: tuple[str, ...] = ("encode", "verify", "copy", "move"),
+                       with_samples: bool = True) -> dict | None:
         """Jak next_job, ale od razu oznacza zadanie jako 'running' – przy kilku równoległych
         stanowiskach dwa nie mogą wziąć tego samego pliku."""
         with self._lock:
-            job = self.next_job(include_encodes, root_id)
+            job = self.next_job(include_encodes, root_id, kinds, with_samples)
             if job is None:
                 return None
             cur = self._conn.execute("UPDATE jobs SET status='running', started_at=? WHERE id=? AND status='queued'",
@@ -580,6 +587,8 @@ class Database:
             SELECT COUNT(*) AS files,
                    COALESCE(SUM(f.size), 0) AS size,
                    SUM(CASE WHEN j.status = 'done' AND j.verify_status = 'passed' THEN 1 ELSE 0 END) AS encoded,
+                   SUM(CASE WHEN j.status = 'done' AND j.verify_status = 'passed' AND j.encoder = 'libsvtav1'
+                            THEN 1 ELSE 0 END) AS encoded_cpu,
                    COALESCE(SUM(CASE WHEN j.status = 'done' AND j.verify_status = 'passed' THEN f.size ELSE 0 END), 0)
                        AS encoded_src,
                    COALESCE(SUM(CASE WHEN j.status = 'done' AND j.verify_status = 'passed' THEN j.out_size ELSE 0 END), 0)
