@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import logging
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -12,6 +13,8 @@ from fractions import Fraction
 from typing import Any
 
 # Na Windowsie każdy proces potomny otwierałby własne okno konsoli – to je ukrywa.
+log = logging.getLogger(__name__)
+
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
 
@@ -31,15 +34,17 @@ def run(args: list[str], timeout: float | None = None) -> subprocess.CompletedPr
 _BELOW_NORMAL = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
 
 
-def popen(args: list[str], low_priority: bool = False) -> subprocess.Popen:
+def popen(args: list[str], low_priority: bool = False, all_cores: bool = False) -> subprocess.Popen:
     """Długo działający proces (kodowanie): stdout i stderr jako potoki tekstowe.
-    low_priority=True obniża priorytet, żeby komputer dało się normalnie używać."""
+    low_priority=True obniża priorytet, żeby komputer dało się normalnie używać.
+    all_cores=True wyłącza dla procesu oszczędzanie energii Windows 11 (EcoQoS) – inaczej proces bez okna
+    trafia na procesorach Intel 12.+ gen. tylko na rdzenie E."""
     kwargs: dict[str, Any] = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = _NO_WINDOW | (_BELOW_NORMAL if low_priority else 0)
     elif low_priority:
         kwargs["preexec_fn"] = lambda: os.nice(10)
-    return subprocess.Popen(
+    proc = subprocess.Popen(
         args,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -50,6 +55,34 @@ def popen(args: list[str], low_priority: bool = False) -> subprocess.Popen:
         bufsize=1,
         **kwargs,
     )
+    if sys.platform == "win32" and all_cores:
+        _disable_power_throttling(proc)
+    return proc
+
+
+def _disable_power_throttling(proc: subprocess.Popen) -> None:
+    """Windows 11 traktuje procesy bez okna jako „w tle” i włącza im EcoQoS – na procesorach z rdzeniami
+    P i E trafiają wtedy tylko na rdzenie E (kodowanie SVT-AV1 dużo wolniej). Z opcją „Wszystkie rdzenie”
+    prosimy system, żeby tego nie robił. Błąd nie jest krytyczny – kodowanie działa dalej jak wcześniej."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _PowerThrottlingState(ctypes.Structure):
+            _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+        process_power_throttling = 4            # PROCESS_INFORMATION_CLASS.ProcessPowerThrottling
+        execution_speed = 0x1                    # PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        state = _PowerThrottlingState(1, execution_speed, 0)  # kontrolujemy EXECUTION_SPEED, stan = wyłączone
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.SetProcessInformation.restype = wintypes.BOOL
+        handle = wintypes.HANDLE(int(proc._handle))  # type: ignore[attr-defined]
+        if not kernel32.SetProcessInformation(handle, process_power_throttling, ctypes.byref(state),
+                                              ctypes.sizeof(state)):
+            log.debug("SetProcessInformation(PowerThrottling) nie powiodło się: %s", ctypes.get_last_error())
+    except Exception:  # noqa: BLE001
+        log.debug("Nie udało się wyłączyć oszczędzania energii dla ffmpeg", exc_info=True)
 
 
 @dataclass

@@ -845,6 +845,14 @@
              ? 'Procesor koduje osobny plik równolegle z kartą – kolejka idzie szybciej, komputer jest mocniej obciążony. Pliki z procesora mają znaczek CPU (zwykle są też trochę mniejsze).'
              : 'Twój procesor przy kodowaniu na karcie w większości się nudzi – to ustawienie daje mu osobny plik do zrobienia.'"></p>
         <p class="small muted" x-show="!queue.cpu_extra_available && queue.cpu_extra_reason" x-text="queue.cpu_extra_reason"></p>
+        <label class="check small" x-show="queue.platform === 'win32'">
+          <input type="checkbox" x-model="settingsForm.all_cores" @change="saveSettings()">
+          Wszystkie rdzenie (wyłącz dla kodowania oszczędzanie energii Windows)
+        </label>
+        <p class="small muted" x-show="queue.platform === 'win32'"
+           x-text="settingsForm.all_cores
+             ? 'Kodowanie może używać rdzeni P i E. Bez tego Windows 11 trzyma je na rdzeniach E (oszczędzanie energii dla procesów w tle).'
+             : 'Windows 11 trzyma kodowanie na rdzeniach E – rdzenie P zostają wolne dla Ciebie, ale kodowanie na procesorze idzie wolniej.'"></p>
         <p class="small bad-text" x-show="queue.encoder_warning" x-text="queue.encoder_warning"></p>
         <p class="small muted" x-text="calibrationText()"></p>
         <p class="small muted">
