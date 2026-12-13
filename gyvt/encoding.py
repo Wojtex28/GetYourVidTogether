@@ -108,14 +108,41 @@ def video_args(encoder: str, info: dict, quality: str, ten_bit: bool, target_bpp
     return args
 
 
+# Wartości, które spotyka się w prawdziwych nagraniach. Inne (np. trc log316) pojawiają się w uszkodzonych
+# nagłówkach i nowy swscale odmawia z nimi konwersji („Unsupported input … trc:log316”).
+_SANE_COLOR = {
+    "color_primaries": {"bt709", "smpte170m", "bt470bg", "bt470m", "smpte240m", "bt2020", "smpte432", "smpte431"},
+    "color_transfer": {"bt709", "smpte170m", "bt470bg", "bt470m", "smpte240m", "iec61966-2-1", "bt2020-10",
+                       "bt2020-12", "smpte2084", "arib-std-b67"},
+    "color_space": {"bt709", "smpte170m", "bt470bg", "fcc", "smpte240m", "bt2020nc", "bt2020c"},
+    "color_range": {"tv", "pc"},
+}
+
+
+def _sane_color(vstream: dict, key: str) -> str | None:
+    val = (vstream.get(key) or "").lower()
+    return val if val in _SANE_COLOR[key] else None
+
+
 def _color_args(vstream: dict) -> list[str]:
     args: list[str] = []
     for src, opt in (("color_primaries", "-color_primaries"), ("color_transfer", "-color_trc"),
                      ("color_space", "-colorspace"), ("color_range", "-color_range")):
-        val = vstream.get(src)
-        if val and val not in ("unknown", "reserved", "unspecified"):
+        val = _sane_color(vstream, src)
+        if val:
             args += [opt, val]
     return args
+
+
+def color_lock_filter(vstream: dict) -> str:
+    """Każda klatka dostaje informacje o kolorach z nagłówka oryginału (stan z początku nagrania).
+    Uszkodzone klatki potrafią „zmienić” je w trakcie na śmieciowe wartości (np. trc log316) – wtedy swscale
+    przerywa kodowanie. Zmienia tylko opis klatek, nie piksele."""
+    parts = []
+    for key, opt in (("color_primaries", "color_primaries"), ("color_transfer", "color_trc"),
+                     ("color_space", "colorspace"), ("color_range", "range")):
+        parts.append(f"{opt}={_sane_color(vstream, key) or 'unknown'}")
+    return "setparams=" + ":".join(parts)
 
 
 def choose_container(probe: dict, src_path: str, setting: str) -> tuple[str, str | None]:
@@ -149,8 +176,11 @@ def build_command(
     container: str = "mp4",
     sample: tuple[float, float] | None = None,
     creation_time: str | None = None,
+    fixed_size: tuple[int, int] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Zwraca (argumenty, uwagi). `sample` = (start, długość) dla próbnego fragmentu."""
+    """Zwraca (argumenty, uwagi). `sample` = (start, długość) dla próbnego fragmentu.
+    `fixed_size` = (szer., wys.) – stały rozmiar wyniku dla nagrań, w których rozdzielczość zmienia się w trakcie
+    (np. gra w oknie): mniejsze fragmenty są skalowane z zachowaniem proporcji, reszta to czarne pasy."""
     notes: list[str] = []
     streams = probe.get("streams") or []
     video = next((s for s in streams if s.get("codec_type") == "video"
@@ -208,6 +238,12 @@ def build_command(
         cmd += ["-c:t", "copy"]
     cmd += sub_overrides
     cmd += video_args(encoder, info, quality, ten_bit, target_bpp)
+    vf = [color_lock_filter(video)]
+    if fixed_size:
+        w, h = fixed_size
+        vf += [f"scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos",
+               f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", "setsar=1"]
+    cmd += ["-vf", ",".join(vf)]
     cmd += ["-pix_fmt", pix_fmt(encoder, ten_bit)]
     if mp4 and ENCODER_CODEC.get(encoder) == "HEVC":
         cmd += ["-tag:v", "hvc1"]  # bez tego HEVC w MP4 nie odtworzy się na Apple / w części odtwarzaczy
@@ -251,6 +287,23 @@ def audio_repair_command(ffmpeg: str, encoded: str, src: str, out: str, src_prob
     cmd += ["-c:v", "copy", "-c:s", "copy", "-c:a", "aac", "-shortest",
             "-progress", "pipe:1", "-nostats", "-f", "mp4" if container == "mp4" else "matroska", out]
     return cmd
+
+
+RECONFIG_RE = re.compile(r"Reconfiguring filter graph because video parameters changed", re.I)
+_SIZE_RE = re.compile(r"\b(\d{2,5})x(\d{2,5})\b")
+
+
+def size_for_changing_resolution(info: dict, reconfig_lines: list[str]) -> tuple[tuple[int, int], list[str]]:
+    """Największa rozdzielczość, jaka wystąpiła w nagraniu (parzyste wymiary) + lista wszystkich."""
+    sizes: list[tuple[int, int]] = []
+    if info.get("width") and info.get("height"):
+        sizes.append((int(info["width"]), int(info["height"])))
+    for line in reconfig_lines:
+        for m in _SIZE_RE.finditer(line):
+            sizes.append((int(m.group(1)), int(m.group(2))))
+    w, h = max(sizes, key=lambda wh: wh[0] * wh[1]) if sizes else (1920, 1080)
+    seen = list(dict.fromkeys(f"{a}×{b}" for a, b in sizes))
+    return (w - w % 2, h - h % 2), seen
 
 
 def default_output_dir(root: str) -> str:

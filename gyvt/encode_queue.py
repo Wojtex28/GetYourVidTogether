@@ -34,7 +34,8 @@ from . import analyzer, verify
 from .db import Database
 from .diagnostics import VIDEO_DECODER_ERR, Diagnostics, _explain_error
 from .encoding import (CONTAINERS, NAME_SUFFIX_PRESETS, QUALITY_PRESETS, STAGING_DIR_NAME, SUPPORTED_ENCODERS,
-                       audio_repair_command, build_command, choose_container, clean_suffix, is_inside, output_path, part_path, remove_quietly, resolve_output_dir,
+                       RECONFIG_RE, audio_repair_command, build_command, choose_container,
+                       size_for_changing_resolution, clean_suffix, is_inside, output_path, part_path, remove_quietly, resolve_output_dir,
                        same_file)
 from .ffmpeg import ProbeError, find_binaries, popen, probe, run
 from .filetimes import copy_times, iso_utc, source_times
@@ -71,6 +72,7 @@ class RunResult:
     lines: list[str] = field(default_factory=list)
     aborted: str | None = None  # None | "requeue" | "cancel"
     video_decode_errors: int = 0  # błędy odczytu klatek oryginału (uszkodzone źródło)
+    reconfig: list[str] = field(default_factory=list)  # zmiany rozdzielczości/formatu w trakcie nagrania
 
 
 @dataclass
@@ -538,6 +540,8 @@ class EncodeQueue:
                     tail.append(line)
                     if VIDEO_DECODER_ERR.match(line):
                         res.video_decode_errors += 1
+                    elif RECONFIG_RE.search(line) and len(res.reconfig) < 50:
+                        res.reconfig.append(line)
 
         err_thread = threading.Thread(target=read_stderr, daemon=True)
         err_thread.start()
@@ -771,6 +775,28 @@ class EncodeQueue:
         r = self._run_ffmpeg(cmd, media_duration, low_priority)
         if r.aborted:
             return self._handle_abort(job, r.aborted, part)
+        failed = r.returncode != 0 or not part.exists() or part.stat().st_size == 0
+        if failed and r.reconfig:
+            # Rozdzielczość zmienia się w trakcie nagrania (np. gra w oknie) – enkoder karty tego nie obsłuży.
+            # Druga próba w stałym rozmiarze (największym, jaki wystąpił).
+            remove_quietly(part)
+            size, seen = size_for_changing_resolution(info, r.reconfig)
+            try:
+                cmd, notes2 = build_command(bins.ffmpeg, f["path"], str(part), f["probe"], info, encoder, quality,
+                                            ten_bit, target_bpp, container, sample_range,
+                                            creation_time=iso_utc(source_times(f["path"])[0]), fixed_size=size)
+            except ValueError as exc:
+                return self._fail(job, str(exc))
+            notes = ([container_note] if container_note else []) + notes2 + [
+                f"Rozdzielczość zmieniała się w trakcie nagrania ({', '.join(seen[:4])}) – zakodowano w stałym rozmiarze "
+                f"{size[0]}×{size[1]}: mniejsze fragmenty przeskalowane z zachowaniem proporcji (ew. czarne pasy)."]
+            self.db.update_job(job["id"], command=subprocess.list2cmdline(cmd), notes_json=json.dumps(notes))
+            with self._lock:
+                if self._current:
+                    self._current.update(progress=0.0, out_size=0, eta=None)
+            r = self._run_ffmpeg(cmd, media_duration, low_priority)
+            if r.aborted:
+                return self._handle_abort(job, r.aborted, part)
         encode_wall = time.time() - started
 
         if r.returncode != 0 or not part.exists() or part.stat().st_size == 0:
