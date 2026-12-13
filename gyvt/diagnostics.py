@@ -103,7 +103,7 @@ _HINTS = [
      "Ta karta nie obsługuje tego kodeka (AV1 wymaga RTX 40/50) albo sterownik jest za stary"),
     (("amfrt64", "amf failed to initialise", "dll amf", "amf runtime"), "Brak karty AMD albo sterownika AMF"),
     (("mfx session", "mfx", "qsv", "libvpl"), "Brak obsługi Intel Quick Sync na tym komputerze"),
-    (("10 bit encode not supported", "10-bit", "p010", "pixel format"), "Brak obsługi 10-bit"),
+    (("10 bit encode not supported", "10-bit encode", "10bit not supported", "highbitdepth"), "Brak obsługi 10-bit"),
 ]
 
 
@@ -128,7 +128,14 @@ def _explain_error(encoder: str, stderr: str, code: int) -> str:
         return (f"Oryginał jest mocno uszkodzony – nie da się odczytać ok. {round(float(m.group(1)) * 100)}% klatek "
                 "obrazu. Najbezpieczniej skopiować go do archiwum bez zmian.")
 
-    # 2) właściwy powód: komunikat enkodera, a jeśli go nie ma – ostatnia linia z błędem, która nie jest szumem dekodera
+    # 2) rozdzielczość/format obrazu zmienia się w trakcie nagrania (np. gra w oknie)
+    changes = [l for l in lines if "Reconfiguring filter graph because video parameters changed" in l]
+    if changes:
+        sizes = list(dict.fromkeys(re.findall(r"\b\d{2,5}x\d{2,5}\b", " ".join(changes))))
+        return ("Rozdzielczość obrazu zmienia się w trakcie nagrania" + (f" ({', '.join(sizes[:4])})" if sizes else "")
+                + " i enkoder tego nie obsłużył. Spróbuj „Ponów” albo skopiuj oryginał bez zmian.")
+
+    # 3) właściwy powód: komunikat enkodera, a jeśli go nie ma – ostatnia linia z błędem, która nie jest szumem dekodera
     meaningful = [l for l in lines if not _DECODER_NOISE.search(l)]
     # ogólniki, które same niczego nie wyjaśniają
     generic = [l for l in meaningful if not _GENERIC.search(l)] or meaningful

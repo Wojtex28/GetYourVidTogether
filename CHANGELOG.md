@@ -1,5 +1,14 @@
 # Zmiany
 
+## v0.10.2 – 2026-12-13
+
+- **Nagrania ze zmienną rozdzielczością** (np. gra w oknie, przełączanie na pełny ekran): gdy kodowanie padnie,
+  a w logu jest „Reconfiguring filter graph because video parameters changed”, aplikacja automatycznie próbuje
+  drugi raz w stałym rozmiarze – największym, jaki wystąpił w nagraniu; mniejsze fragmenty są skalowane
+  z zachowaniem proporcji (ew. czarne pasy). Uwaga w Kolejce wymienia rozmiary.
+- Czytelny komunikat dla takiego błędu zamiast mylącego „Brak obsługi 10-bit” – podpowiedź o 10-bit reaguje już
+  tylko na konkretne komunikaty enkodera, a nie na każdą wzmiankę o formacie pikseli.
+
 ## v0.10.1 – 2026-12-13
 
 - **Nowa opcja „Wszystkie rdzenie”** (Windows, domyślnie włączona). Windows 11 traktuje ffmpeg (proces bez okna)
