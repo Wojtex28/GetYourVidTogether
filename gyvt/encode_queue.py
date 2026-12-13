@@ -47,7 +47,7 @@ FREE_SPACE_MARGIN = 512 * 1024 * 1024  # zapas na dysku docelowym ponad szacowan
 MAX_PARALLEL = 3
 CPU_SLOT_INDEX = 9  # stanowisko „dodatkowe kodowanie na procesorze”
 CPU_ENCODER = "libsvtav1"
-DEFAULT_SETTINGS = {"encoder": "auto", "quality": "balanced", "low_priority": True, "cpu_extra": False,
+DEFAULT_SETTINGS = {"encoder": "auto", "quality": "balanced", "low_priority": True, "cpu_extra": False, "all_cores": True,
                     "container": "mp4", "verify_mode": "full", "parallel": "auto", "after_queue": "none",
                     "name_suffix": ""}
 
@@ -194,6 +194,8 @@ class EncodeQueue:
             clean["low_priority"] = bool(values["low_priority"])
         if "cpu_extra" in values:
             clean["cpu_extra"] = bool(values["cpu_extra"])
+        if "all_cores" in values:
+            clean["all_cores"] = bool(values["all_cores"])
         if "parallel" in values:
             if str(values["parallel"]) not in ("auto", *[str(i) for i in range(1, MAX_PARALLEL + 1)]):
                 raise ValueError("Nieprawidłowa liczba równoległych kodowań")
@@ -361,6 +363,7 @@ class EncodeQueue:
             "containers": CONTAINERS,
             "verify_modes": verify.VERIFY_MODES,
             "now": time.time(),
+            "platform": sys.platform,
         }
 
     # ------------------------------------------------------------------ worker
@@ -517,7 +520,7 @@ class EncodeQueue:
         res = RunResult()
         tail: deque[str] = deque(maxlen=80)
         try:
-            proc = popen(cmd, low_priority=low_priority)
+            proc = popen(cmd, low_priority=low_priority, all_cores=bool(self.settings().get("all_cores")))
         except OSError as exc:
             res.returncode = -1
             res.lines = [f"Nie udało się uruchomić ffmpeg: {exc}"]

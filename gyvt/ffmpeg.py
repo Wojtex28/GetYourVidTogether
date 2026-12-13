@@ -34,9 +34,11 @@ def run(args: list[str], timeout: float | None = None) -> subprocess.CompletedPr
 _BELOW_NORMAL = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
 
 
-def popen(args: list[str], low_priority: bool = False) -> subprocess.Popen:
+def popen(args: list[str], low_priority: bool = False, all_cores: bool = False) -> subprocess.Popen:
     """Długo działający proces (kodowanie): stdout i stderr jako potoki tekstowe.
-    low_priority=True obniża priorytet, żeby komputer dało się normalnie używać."""
+    low_priority=True obniża priorytet, żeby komputer dało się normalnie używać.
+    all_cores=True wyłącza dla procesu oszczędzanie energii Windows 11 (EcoQoS) – inaczej proces bez okna
+    trafia na procesorach Intel 12.+ gen. tylko na rdzenie E."""
     kwargs: dict[str, Any] = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = _NO_WINDOW | (_BELOW_NORMAL if low_priority else 0)
@@ -53,14 +55,14 @@ def popen(args: list[str], low_priority: bool = False) -> subprocess.Popen:
         bufsize=1,
         **kwargs,
     )
-    if sys.platform == "win32" and not low_priority:
+    if sys.platform == "win32" and all_cores:
         _disable_power_throttling(proc)
     return proc
 
 
 def _disable_power_throttling(proc: subprocess.Popen) -> None:
     """Windows 11 traktuje procesy bez okna jako „w tle” i włącza im EcoQoS – na procesorach z rdzeniami
-    P i E trafiają wtedy tylko na rdzenie E (kodowanie SVT-AV1 dużo wolniej). Bez „Niskiego priorytetu”
+    P i E trafiają wtedy tylko na rdzenie E (kodowanie SVT-AV1 dużo wolniej). Z opcją „Wszystkie rdzenie”
     prosimy system, żeby tego nie robił. Błąd nie jest krytyczny – kodowanie działa dalej jak wcześniej."""
     try:
         import ctypes

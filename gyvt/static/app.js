@@ -50,7 +50,7 @@ function gyvt() {
     openId: null,
     toast: null,
     queue: { running: false, current: null, stats: { counts: {} }, jobs: [], qualities: {}, settings: null },
-    settingsForm: { encoder: "auto", quality: "balanced", low_priority: true, cpu_extra: false, container: "mp4", verify_mode: "full",
+    settingsForm: { encoder: "auto", quality: "balanced", low_priority: true, cpu_extra: false, all_cores: true, container: "mp4", verify_mode: "full",
                     parallel: "auto", after_queue: "none", name_suffix: "" },
     _since: null,
     folder: "",
