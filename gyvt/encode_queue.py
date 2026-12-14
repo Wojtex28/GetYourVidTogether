@@ -787,9 +787,11 @@ class EncodeQueue:
                                             creation_time=iso_utc(source_times(f["path"])[0]), fixed_size=size)
             except ValueError as exc:
                 return self._fail(job, str(exc))
+            what = (f"Rozdzielczość zmieniała się w trakcie nagrania ({', '.join(seen[:4])})" if len(seen) > 1
+                    else "Parametry obrazu zmieniały się w trakcie nagrania (uszkodzone klatki)")
             notes = ([container_note] if container_note else []) + notes2 + [
-                f"Rozdzielczość zmieniała się w trakcie nagrania ({', '.join(seen[:4])}) – zakodowano w stałym rozmiarze "
-                f"{size[0]}×{size[1]}: mniejsze fragmenty przeskalowane z zachowaniem proporcji (ew. czarne pasy)."]
+                f"{what} – zakodowano w stałym rozmiarze {size[0]}×{size[1]}: fragmenty o innym rozmiarze "
+                "przeskalowane z zachowaniem proporcji (ew. czarne pasy)."]
             self.db.update_job(job["id"], command=subprocess.list2cmdline(cmd), notes_json=json.dumps(notes))
             with self._lock:
                 if self._current:

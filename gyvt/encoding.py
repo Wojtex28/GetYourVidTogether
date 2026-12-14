@@ -195,7 +195,10 @@ def build_command(
            "-max_error_rate", "1.0"]
     if sample:
         cmd += ["-ss", f"{sample[0]:.3f}", "-t", f"{sample[1]:.3f}"]
-    cmd += ["-i", src]
+    # Bez automatycznego obracania: uszkodzone klatki potrafią nieść fałszywą informację o obrocie obrazu
+    # (SEI/display matrix) – ffmpeg wstawiał wtedy w połowie pliku filtr rotate/transpose, który się wysypywał
+    # albo zmieniał wymiary obrazu (NVENC tego nie obsługuje). Nagrania z gier nigdy nie wymagają obrotu.
+    cmd += ["-noautorotate", "-i", src]
 
     maps = ["-map", f"0:{video['index']}"]
     sub_overrides: list[str] = []
@@ -289,7 +292,9 @@ def audio_repair_command(ffmpeg: str, encoded: str, src: str, out: str, src_prob
     return cmd
 
 
-RECONFIG_RE = re.compile(r"Reconfiguring filter graph because video parameters changed", re.I)
+# Zmiana parametrów obrazu w trakcie nagrania. Linia „Reconfiguring…” jest na poziomie info (nie widać jej przy
+# -v error), „Error reinitializing filters” – na poziomie błędu; łapiemy obie.
+RECONFIG_RE = re.compile(r"Reconfiguring filter graph because video parameters changed|Error reinitializing filters", re.I)
 _SIZE_RE = re.compile(r"\b(\d{2,5})x(\d{2,5})\b")
 
 

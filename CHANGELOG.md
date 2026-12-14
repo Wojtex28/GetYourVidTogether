@@ -1,5 +1,17 @@
 # Zmiany
 
+## v0.10.3 – 2026-12-14
+
+- **Fałszywa informacja o obrocie obrazu w uszkodzonych klatkach.** H.264 może nieść instrukcję „obróć obraz o X°”;
+  uszkodzona klatka potrafi ją podać w połowie nagrania. ffmpeg wstawiał wtedy filtr obrotu, który się wysypywał
+  („Failed to configure output pad on rotate”, u Wojciecha klip CS2) albo zmieniał wymiary obrazu (NVENC tego nie
+  obsługuje). Kodowanie działa teraz bez automatycznego obracania (`-noautorotate`) – nagrania z gier go nie
+  potrzebują.
+- Poprawka v0.10.2: druga próba w stałym rozmiarze nigdy się nie uruchamiała – ffmpeg pisze o zmianie parametrów
+  obrazu tylko na szczegółowym poziomie logu, a aplikacja zbiera same błędy. Teraz reaguje też na
+  „Error reinitializing filters”.
+- Czytelne komunikaty dla obu przypadków.
+
 ## v0.10.2 – 2026-12-13
 
 - **Uszkodzone informacje o kolorach w oryginale.** Uszkodzona klatka potrafi „zmienić” w trakcie nagrania opis

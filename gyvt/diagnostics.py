@@ -134,11 +134,16 @@ def _explain_error(encoder: str, stderr: str, code: int) -> str:
                 "się nie udała. Spróbuj „Ponów” (nowa wersja aplikacji to omija) albo skopiuj oryginał bez zmian.")
 
     # 2) rozdzielczość/format obrazu zmienia się w trakcie nagrania (np. gra w oknie)
-    changes = [l for l in lines if "Reconfiguring filter graph because video parameters changed" in l]
+    if any(("rotate @" in l or "transpose @" in l) and "Failed" in l for l in lines):
+        return ("Uszkodzona klatka oryginału zawiera fałszywą informację o obrocie obrazu i filtry się wysypały. "
+                "Spróbuj „Ponów” (nowa wersja aplikacji to omija) albo skopiuj oryginał bez zmian.")
+    changes = [l for l in lines if "Reconfiguring filter graph because video parameters changed" in l
+               or "Error reinitializing filters" in l]
     if changes:
         sizes = list(dict.fromkeys(re.findall(r"\b\d{2,5}x\d{2,5}\b", " ".join(changes))))
-        return ("Rozdzielczość obrazu zmienia się w trakcie nagrania" + (f" ({', '.join(sizes[:4])})" if sizes else "")
-                + " i enkoder tego nie obsłużył. Spróbuj „Ponów” albo skopiuj oryginał bez zmian.")
+        return ("Parametry obrazu (np. rozdzielczość) zmieniają się w trakcie nagrania" +
+                (f" ({', '.join(sizes[:4])})" if sizes else "") +
+                " i enkoder tego nie obsłużył. Spróbuj „Ponów” albo skopiuj oryginał bez zmian.")
 
     # 3) właściwy powód: komunikat enkodera, a jeśli go nie ma – ostatnia linia z błędem, która nie jest szumem dekodera
     meaningful = [l for l in lines if not _DECODER_NOISE.search(l)]
