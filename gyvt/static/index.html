@@ -100,9 +100,11 @@
         <div class="ov-grid">
           <div class="ov-tile main">
             <span class="label">Odzyskane miejsce</span>
-            <strong class="ok-text" x-text="fmtBytes(overview.encoded_src - overview.encoded_out)"></strong>
+            <strong :class="overview.encoded_src >= overview.encoded_out ? 'ok-text' : 'bad-text'"
+                    x-text="overview.encoded_src >= overview.encoded_out ? fmtBytes(overview.encoded_src - overview.encoded_out)
+                      : 'urosło o ' + fmtBytes(overview.encoded_out - overview.encoded_src)"></strong>
             <span class="small muted" x-show="overview.encoded_src"
-                  x-text="fmtBytes(overview.encoded_src) + ' → ' + fmtBytes(overview.encoded_out) + ' (−' + Math.round(pct(overview.encoded_src - overview.encoded_out, overview.encoded_src)) + '%)'"></span>
+                  x-text="fmtBytes(overview.encoded_src) + ' → ' + fmtBytes(overview.encoded_out) + ' (' + (overview.encoded_src >= overview.encoded_out ? '−' : '+') + Math.round(Math.abs(pct(overview.encoded_src - overview.encoded_out, overview.encoded_src))) + '%)'"></span>
           </div>
           <div class="ov-tile">
             <span class="label">Nagrania w archiwum</span>
@@ -143,7 +145,13 @@
             <span><strong x-text="s.ready"></strong> gotowych z <span x-text="s.files"></span> (<span x-text="Math.floor(pct(s.ready, s.files)) + '%'"></span>)</span>
             <span x-show="s.queued" x-text="s.queued + ' w kolejce'"></span>
             <span class="bad-text" x-show="s.problems" x-text="s.problems + ' z błędem'"></span>
-            <span class="ok-text" x-show="s.saved" x-text="'odzyskano ' + fmtBytes(s.saved)"></span>
+            <span :class="s.saved > 0 ? 'ok-text' : 'bad-text'" x-show="s.saved"
+                  x-text="s.saved > 0 ? 'odzyskano ' + fmtBytes(s.saved) : 'pliki urosły o ' + fmtBytes(-s.saved)"></span>
+          </div>
+          <div class="share-warn small" x-show="s.no_gain && !s.closed">
+            <span><strong x-text="s.no_gain"></strong> po kompresji większych lub prawie takich jak oryginał
+              (<span x-text="(s.no_gain_extra >= 0 ? '+' : '−') + fmtBytes(Math.abs(s.no_gain_extra))"></span>)</span>
+            <button class="btn small" @click="fixNoGain(s)" title="Archiwum dostanie oryginały bez zmian zamiast tych wyników">Zamień na oryginały…</button>
           </div>
           <div class="share-dest small"><span class="muted">→</span> <span x-text="s.output"></span></div>
           <div class="share-finish">
@@ -713,7 +721,10 @@
           <div><span class="label">Przed → po</span>
             <strong x-text="qs().done_source_size ? fmtBytes(qs().done_source_size) + ' → ' + fmtBytes(qs().done_output_size) : '—'"></strong></div>
           <div><span class="label">Odzyskane miejsce</span>
-            <strong class="ok-text" x-text="qs().done_source_size ? fmtBytes(qs().done_source_size - qs().done_output_size) : '—'"></strong></div>
+            <strong :class="qs().done_source_size - qs().done_output_size >= 0 ? 'ok-text' : 'bad-text'"
+                    x-text="!qs().done_source_size ? '—' : (qs().done_source_size >= qs().done_output_size
+                      ? fmtBytes(qs().done_source_size - qs().done_output_size)
+                      : 'urosło o ' + fmtBytes(qs().done_output_size - qs().done_source_size))"></strong></div>
           <div><span class="label">Błędy</span><strong :class="{'bad-text': queueStats(true).failed}" x-text="queueStats(true).failed"></strong></div>
         </div>
         <template x-if="qs().unverified">

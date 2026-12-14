@@ -133,6 +133,11 @@ LIST_COLUMNS = (
     "c.kind AS archive_kind, c.status AS archive_status, c.output_path AS archive_output, c.error AS archive_error"
 )
 # Ostatnie zadanie kodowania i próbki dla każdego pliku.
+# Wynik kompresji, który nic nie dał (≥ 90% oryginału) – patrz encode_queue.NO_GAIN_RATIO.
+NO_GAIN_SQL = ("(j.status = 'done' AND j.verify_status = 'passed' AND COALESCE(f.size, 0) > 0 "
+               "AND j.out_size >= 0.9 * f.size "
+               "AND NOT (COALESCE(c.kind, '') = 'copy' AND COALESCE(c.status, '') IN ('queued','running')))")
+
 LIST_JOINS = (
     " LEFT JOIN jobs j ON j.id = (SELECT MAX(id) FROM jobs WHERE file_id = f.id AND kind = 'encode')"
     " LEFT JOIN jobs s ON s.id = (SELECT MAX(id) FROM jobs WHERE file_id = f.id AND kind = 'sample')"
@@ -527,7 +532,8 @@ class Database:
                 "WHERE j.kind='encode' AND j.status='done'" + scope + " GROUP BY j.verify_status", args).fetchall()}
             saved = self._conn.execute(
                 """SELECT COALESCE(SUM(f.size), 0), COALESCE(SUM(j.out_size), 0) FROM jobs j
-                   JOIN files f ON f.id=j.file_id WHERE j.kind='encode' AND j.status='done'""" + scope,
+                   JOIN files f ON f.id=j.file_id WHERE j.kind='encode' AND j.status='done'
+                   AND j.id = (SELECT MAX(id) FROM jobs WHERE file_id = j.file_id AND kind = 'encode')""" + scope,
                 args).fetchone()
         return {
             "counts": counts,
@@ -575,6 +581,14 @@ class Database:
                 f"SELECT * FROM jobs WHERE file_id=? AND kind IN ({','.join('?' * len(kinds))}) "
                 "ORDER BY id DESC LIMIT 1", (file_id, *kinds)).fetchone()
         return dict(row) if row else None
+
+    def no_gain_files(self, root_id: int) -> list[dict]:
+        """Gotowe wyniki kompresji większe (albo prawie takie jak) oryginał – do zastąpienia kopią oryginału."""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT f.id, f.rel_path, f.size, j.out_size FROM files f{LIST_JOINS} "
+                f"WHERE f.root_id=? AND {NO_GAIN_SQL} ORDER BY f.rel_path", (root_id,)).fetchall()
+        return [dict(r) for r in rows]
 
     def changed_since(self, root_id: int, since: float) -> list[int]:
         """Pliki udziału, których zadania (kodowanie/kopia/przeniesienie) zakończyły się albo trwają po `since`."""
@@ -650,6 +664,7 @@ class Database:
 
     def share_stats(self) -> dict[int, dict[str, int]]:
         """Szybkie liczniki dla kart udziałów (bez dotykania dysku)."""
+        no_gain = NO_GAIN_SQL
         # plik "bezczynny": nie ma kodowania ani kopii (gotowej, w kolejce, nieudanej)
         idle = ("COALESCE(j.status, '') NOT IN ('done','queued','running','failed')"
                 " AND COALESCE(c.status, '') NOT IN ('done','queued','running')")
@@ -670,7 +685,9 @@ class Database:
                    COALESCE(SUM(CASE WHEN {idle} AND f.recommendation IN ('skip','error')
                                      THEN f.size ELSE 0 END), 0) AS to_copy_size,
                    SUM(CASE WHEN {idle} AND COALESCE(f.recommendation, '') NOT IN ('skip','error')
-                            THEN 1 ELSE 0 END) AS pending
+                            THEN 1 ELSE 0 END) AS pending,
+                   SUM(CASE WHEN {no_gain} THEN 1 ELSE 0 END) AS no_gain,
+                   COALESCE(SUM(CASE WHEN {no_gain} THEN j.out_size - f.size ELSE 0 END), 0) AS no_gain_extra
             FROM files f{LIST_JOINS}
             GROUP BY f.root_id"""
         with self._lock:

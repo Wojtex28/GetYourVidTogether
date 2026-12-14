@@ -72,23 +72,43 @@ def pix_fmt(encoder: str, ten_bit: bool) -> str:
     return _PIX8.get(encoder, "yuv420p")
 
 
+# Limit bitrate'u wyniku względem oryginału. Przy stałej jakości (CRF/CQ) enkoder dokłada bity w trudnych scenach
+# (dym, cząsteczki, szum, artefakty starego H.264) – nagranie z niskim bitrate'em potrafiło po AV1 urosnąć.
+# Z limitem trudne fragmenty dostają co najwyżej tyle bitów, ile ten ułamek bitrate'u oryginału.
+MAX_RATE_FRACTION = 0.8
+MAX_RATE_BUFFER_S = 2.0
+MAX_RATE_LIMIT = 100_000_000  # b/s – górna granica -maxrate w SVT-AV1 („must be between [0, 100000] kbps”)
+
+
+def rate_cap_args(info: dict) -> list[str]:
+    vbr = float(info.get("video_bitrate") or 0)
+    if vbr <= 0:
+        return []
+    cap = vbr * MAX_RATE_FRACTION
+    if cap > MAX_RATE_LIMIT:
+        # nagrania o bardzo wysokim bitrate (np. OBS) i tak nie urosną; SVT-AV1 odrzuca limit powyżej 100 Mb/s
+        return []
+    return ["-maxrate", f"{int(cap / 1000)}k", "-bufsize", f"{int(cap * MAX_RATE_BUFFER_S / 1000)}k"]
+
+
 def video_args(encoder: str, info: dict, quality: str, ten_bit: bool, target_bpp: float) -> list[str]:
     h = int(info.get("height") or 1080)
     preset = QUALITY_PRESETS[quality]
     q = quality_value(encoder, h, quality)
+    cap = rate_cap_args(info)
 
-    if encoder == "libsvtav1":
-        return ["-c:v", "libsvtav1", "-preset", str(preset["svt_preset"]), "-crf", str(q),
+    if encoder == "libsvtav1":  # z -maxrate SVT-AV1 przechodzi w tryb „capped CRF”
+        return ["-c:v", "libsvtav1", "-preset", str(preset["svt_preset"]), "-crf", str(q), *cap,
                 "-svtav1-params", "tune=0:film-grain=0"]
     if encoder == "av1_nvenc":
         return ["-c:v", "av1_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", str(q),
-                "-b:v", "0", "-multipass", "fullres"]
+                "-b:v", "0", *cap, "-multipass", "fullres"]
     if encoder == "hevc_nvenc":
         args = ["-c:v", "hevc_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", str(q),
-                "-b:v", "0", "-multipass", "fullres"]
+                "-b:v", "0", *cap, "-multipass", "fullres"]
         return args + (["-profile:v", "main10"] if ten_bit else [])
     if encoder == "libx265":
-        return ["-c:v", "libx265", "-preset", "medium", "-crf", str(q), "-x265-params", "log-level=error"]
+        return ["-c:v", "libx265", "-preset", "medium", "-crf", str(q), *cap, "-x265-params", "log-level=error"]
 
     # AMF / QSV: skale jakości różnią się między sterownikami, więc bezpieczniej
     # celować w bitrate wyliczony z tej samej tabeli bpp co szacunki w raporcie.
@@ -97,7 +117,7 @@ def video_args(encoder: str, info: dict, quality: str, ten_bit: bool, target_bpp
     if ENCODER_CODEC.get(encoder) == "HEVC":
         bitrate *= 1.3
     if info.get("video_bitrate"):
-        bitrate = min(bitrate, float(info["video_bitrate"]))
+        bitrate = min(bitrate, float(info["video_bitrate"]) * MAX_RATE_FRACTION)
     b = f"{int(bitrate / 1000)}k"
     args = ["-c:v", encoder, "-b:v", b, "-maxrate", f"{int(bitrate * 1.5 / 1000)}k",
             "-bufsize", f"{int(bitrate * 3 / 1000)}k"]

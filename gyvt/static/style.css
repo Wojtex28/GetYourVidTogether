@@ -580,3 +580,10 @@ td.c-status .cpu-tag { display: table; margin: 3px 0 0; }
   display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 5px; font-size: .7rem;
   color: var(--accent); border: 1px solid rgba(108,140,255,.45); background: rgba(108,140,255,.1); white-space: nowrap;
 }
+
+/* ---- wyniki bez zysku (v0.10.5) */
+.share-warn {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-top: 8px; padding: 6px 10px; border-radius: 8px;
+  background: rgba(242, 184, 75, .08); border: 1px solid rgba(242, 184, 75, .35);
+}

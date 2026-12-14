@@ -63,6 +63,14 @@ POWER_DELAY = 60  # sekund na anulowanie przed uśpieniem/wyłączeniem
 
 DAMAGED_VIDEO_MIN = 10  # od tylu błędów odczytu klatek oryginał uznajemy za uszkodzony (notatka w UI)
 AUDIO_INHERITED_PREFIX = "Oryginał ma uszkodzone fragmenty dźwięku"
+# Wynik większy niż ten ułamek oryginału nie jest wart zachowania (traci jakość, a miejsca prawie nie oszczędza):
+# zamiast niego do archiwum trafia kopia oryginału bez zmian.
+NO_GAIN_RATIO = 0.9
+NO_GAIN_PREFIX = "Kompresja nic nie dała"
+
+
+def _mb(n: float) -> str:
+    return f"{n / 1e6:,.0f} MB".replace(",", " ")
 
 
 @dataclass
@@ -823,6 +831,18 @@ class EncodeQueue:
             notes.append(f"Oryginał ma uszkodzone klatki obrazu ({r.video_decode_errors} błędów odczytu) – zakodowano to, "
                          "co dało się odczytać (tak jak pokazuje odtwarzacz). Wynik to czysty plik bez błędów.")
 
+        if not is_sample and f.get("size") and out_size >= NO_GAIN_RATIO * f["size"]:
+            # trudny materiał (np. dym/cząsteczki) albo oryginał już dobrze skompresowany – nie przyjmujemy wyniku
+            remove_quietly(part)
+            msg = (f"{NO_GAIN_PREFIX} (wynik {_mb(out_size)} z {_mb(f['size'])}) – "
+                   "do archiwum trafi kopia oryginału bez zmian")
+            self.db.update_job(job["id"], status="cancelled", error=msg, finished_at=time.time(), progress=1.0,
+                               out_size=out_size, fps=fps, notes_json=json.dumps(notes))
+            self.db.add_jobs([f["id"]], "copy")
+            self.notify_added([f["id"]])
+            log.info("Bez zysku: %s (%s z %s) – kopia oryginału", f["rel_path"], _mb(out_size), _mb(f["size"]))
+            return
+
         if is_sample:
             try:
                 os.replace(part, final)
@@ -896,7 +916,10 @@ class EncodeQueue:
             return self._fail(job, "Cel wskazuje na plik źródłowy – zmień folder docelowy", pause=True)
         size = src.stat().st_size
 
-        if dest.exists():
+        superseded = self._superseded_encode(f, out_dir) if job["kind"] == "copy" else None
+        if dest.exists() and superseded and same_file(dest, superseded["output_path"]):
+            pass  # pod tą nazwą leży nasz wynik kompresji (bez dopisku) – kopia oryginału go zastąpi
+        elif dest.exists():
             # Ten sam plik już jest na miejscu (np. po przerwanej operacji) – nic do zrobienia.
             if dest.stat().st_size == size:
                 if job["kind"] == "move":
@@ -904,6 +927,8 @@ class EncodeQueue:
                     self.db.update_job(target_job["id"], output_path=str(dest))
                 self.db.update_job(job["id"], status="done", finished_at=time.time(), progress=1.0,
                                    output_path=str(dest), out_size=size)
+                if superseded:
+                    self._drop_superseded_encode(f, superseded, dest, out_dir)
                 return
             return self._fail(job, f"W folderze docelowym jest już inny plik o tej nazwie: {dest} – nie nadpisuję")
 
@@ -965,6 +990,8 @@ class EncodeQueue:
         wall = time.time() - started
         self.db.update_job(job["id"], status="done", finished_at=time.time(), progress=1.0, out_size=size,
                            speed=(size / wall) if wall > 0 else None)
+        if superseded:
+            self._drop_superseded_encode(f, superseded, dest, out_dir)
 
     def _notify_done(self) -> None:
         if self.on_encode_done:
@@ -986,6 +1013,28 @@ class EncodeQueue:
             return
         remove_quietly(copy_path)
         self.db.update_job(copy_job["id"], status="cancelled", error="Zastąpiona plikiem po kompresji")
+
+    def _superseded_encode(self, f: dict, out_dir: str) -> dict | None:
+        """Gotowy wynik kompresji tego pliku w folderze docelowym (zastąpi go kopia oryginału)."""
+        enc = self.db.latest_job(f["id"], ("encode",))
+        if not enc or enc["status"] != "done" or not enc.get("output_path"):
+            return None
+        out = enc["output_path"]
+        if same_file(out, f["path"]) or not is_inside(out, out_dir):
+            return None
+        return enc
+
+    def _drop_superseded_encode(self, f: dict, enc: dict, dest: Path, out_dir: str) -> None:
+        """Po skopiowaniu oryginału do archiwum usuń wcześniejszy wynik kompresji (np. większy od oryginału).
+        Wyłącznie plik w folderze docelowym, nigdy oryginał."""
+        out = enc["output_path"]
+        if not same_file(out, dest) and not same_file(out, f["path"]) and is_inside(out, out_dir):
+            remove_quietly(Path(out))
+        old = enc.get("out_size") or 0
+        msg = (f"{NO_GAIN_PREFIX} (wynik {_mb(old)} z {_mb(f.get('size') or 0)}) – zastąpiony kopią oryginału"
+               if old >= NO_GAIN_RATIO * (f.get("size") or 0) else "Zastąpiony kopią oryginału")
+        self.db.update_job(enc["id"], status="cancelled", error=msg)
+        self.mark_changed(f["id"])
 
     def _copy_with_progress(self, src: Path, dest: Path, size: int) -> str | None:
         """Kopiuje w kawałkach z postępem. Zwraca None (ok), "aborted" albo komunikat błędu."""

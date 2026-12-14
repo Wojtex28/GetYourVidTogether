@@ -434,6 +434,24 @@ def queue_copy_failed(root_id: int | None = None):
     return res
 
 
+@app.get("/api/shares/{root_id}/no-gain")
+def share_no_gain(root_id: int):
+    _root_or_404(root_id)
+    return {"files": db.no_gain_files(root_id)}
+
+
+@app.post("/api/shares/{root_id}/no-gain")
+def share_no_gain_fix(root_id: int):
+    """Wyniki większe od oryginału → kopia oryginału do archiwum; wynik kompresji jest usuwany dopiero po udanej kopii."""
+    root = _root_or_404(root_id)
+    if root.get("closed_at"):
+        raise HTTPException(409, "Ten udział jest zakończony – oryginały mogły już zostać usunięte")
+    ids = [f["id"] for f in db.no_gain_files(root_id)]
+    res = db.add_jobs(ids, "copy", force=True)
+    encode_queue.notify_added(ids)
+    return res
+
+
 @app.post("/api/queue/retry-failed")
 def queue_retry_failed():
     return {"retried": encode_queue.retry_failed()}
@@ -529,6 +547,7 @@ def shares():
                     "saved": int(st.get("saved") or 0), "output": output,
                     "to_copy": int(st.get("to_copy") or 0), "pending": int(st.get("pending") or 0),
                     "to_copy_size": int(st.get("to_copy_size") or 0),
+                    "no_gain": int(st.get("no_gain") or 0), "no_gain_extra": int(st.get("no_gain_extra") or 0),
                     "validated_at": v.get("checked_at"), "validated_ok": v.get("ok_all"),
                     "validated_issues": (len(v.get("problems", [])) + len(v.get("dates", []))
                                          + len((v.get("other") or {}).get("missing", []))
