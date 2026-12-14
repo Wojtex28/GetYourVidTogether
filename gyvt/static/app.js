@@ -61,7 +61,7 @@ function gyvt() {
     expanded: {},
     openPlan: null,
     arch: null,
-    check: { open: false, rootId: null, path: "", mode: "quick", status: null, result: null, error: "", closing: false, busy: false },
+    check: { open: false, rootId: null, path: "", mode: "quick", status: null, result: null, error: "", closing: false, busy: false, changed: [] },
     finish: { open: false, rootId: null, path: "", data: null, error: "", includePending: false, includeExtras: true, startQueue: true, busy: false },
     extrasCopy: { running: false, errors: [] },
     overview: null,
@@ -525,6 +525,7 @@ function gyvt() {
         if (st.running) { this.check.status = st; if (st.root_id !== share.id) this.check.error = `Trwa sprawdzanie udziału ${st.root}.`; this.pollCheck(); }
         const r = await api("GET", `/api/shares/${share.id}/validation`);
         this.check.result = r.result;
+        this.check.changed = r.changed_file_ids || [];
         if (r.result) this.check.mode = r.result.deep ? "deep" : "quick";
       } catch (e) { this.check.error = e.message; }
     },
@@ -582,6 +583,7 @@ function gyvt() {
         if (st.root_id === this.check.rootId && !st.cancelled) {
           const r = await api("GET", `/api/shares/${this.check.rootId}/validation`);
           this.check.result = r.result;
+          this.check.changed = r.changed_file_ids || [];
         }
         this.loadShares();
       };
@@ -592,6 +594,13 @@ function gyvt() {
       if (name === "renamed") return pr.filter((p) => p.candidate);
       if (name === "not_in_archive") return pr.filter((p) => p.kind === "not_in_archive");
       return pr.filter((p) => !p.candidate && p.kind !== "not_in_archive");
+    },
+    checkChanged(id) { return (this.check.changed || []).includes(id); },
+    async refreshCheckChanged() {
+      try {
+        const r = await api("GET", `/api/shares/${this.check.rootId}/validation`);
+        this.check.changed = r.changed_file_ids || [];
+      } catch (_) { /* nic */ }
     },
     checkExtras() {
       return ((this.check.result && this.check.result.extras) || []).filter((e) => !e.matched_file_id);
@@ -621,8 +630,9 @@ function gyvt() {
       if (!confirm(`Dodać ${ids.length} nagrań do kolejki kompresji jeszcze raz?\n\nOryginały nie są ruszane. Po kodowaniu uruchom sprawdzanie ponownie.`)) return;
       try {
         const r = await api("POST", "/api/queue/add", { file_ids: ids, kind: "encode", force: true });
-        this.notify(`Dodano do kolejki: ${r.added}. Kolejkę uruchamiasz w zakładce Kolejka.`);
+        this.notify(`Dodano do kolejki: ${r.added}. Po zakodowaniu kliknij „Sprawdź ponownie”.`);
         await this.pollQueue();
+        await this.refreshCheckChanged();
       } catch (e) { this.notify(e.message, "bad"); }
     },
     async checkToFinish() {

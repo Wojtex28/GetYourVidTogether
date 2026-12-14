@@ -636,7 +636,9 @@ def validate_cancel():
 @app.get("/api/shares/{root_id}/validation")
 def share_validation(root_id: int):
     _root_or_404(root_id)
-    return {"result": validator.last(root_id)}
+    result = validator.last(root_id)
+    changed = db.changed_since(root_id, float(result.get("checked_at") or 0)) if result else []
+    return {"result": result, "changed_file_ids": changed}
 
 
 @app.post("/api/shares/{root_id}/validation/relink")
