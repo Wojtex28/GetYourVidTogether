@@ -1213,6 +1213,11 @@
                 <span x-text="' ' + check.result.ok + ' z ' + check.result.total + ' nagrań jest w archiwum i się zgadza. Sprawdzono ' +
                   new Date(check.result.checked_at * 1000).toLocaleString('pl-PL') + (check.result.deep ? ' (dokładnie).' : ' (szybko).')"></span>
               </div>
+              <div class="banner info" x-show="(check.changed || []).length">
+                <strong x-text="'Od tego sprawdzenia zmieniło się ' + check.changed.length + ' nagrań'"></strong>
+                <span> (przekodowane, skopiowane albo wciąż w kolejce) – ten wynik jest częściowo nieaktualny. Gdy kolejka
+                  je skończy, kliknij <strong>Sprawdź ponownie</strong>.</span>
+              </div>
 
               <template x-if="checkGroup('renamed').length">
                 <div class="fin-group">
@@ -1239,7 +1244,8 @@
                   </div>
                   <ul class="fin-list">
                     <template x-for="it in checkGroup('not_in_archive')" :key="it.file_id">
-                      <li><span class="fin-name" x-text="it.rel_path"></span><span class="muted small" x-text="it.detail"></span></li>
+                      <li><span class="fin-name" x-text="it.rel_path"></span><span class="muted small"><span x-text="it.detail"></span>
+                        <span class="changed-tag" x-show="checkChanged(it.file_id)">zmienione po sprawdzeniu</span></span></li>
                     </template>
                   </ul>
                 </div>
@@ -1254,7 +1260,8 @@
                   <ul class="fin-list">
                     <template x-for="it in checkGroup('broken')" :key="it.file_id">
                       <li class="two-line"><span class="fin-name" x-text="it.rel_path"></span>
-                        <span class="small"><span class="bad-text" x-text="it.label"></span> <span class="muted" x-text="'– ' + it.detail"></span></span></li>
+                        <span class="small"><span class="bad-text" x-text="it.label"></span> <span class="muted" x-text="'– ' + it.detail"></span>
+                          <span class="changed-tag" x-show="checkChanged(it.file_id)">zmienione po sprawdzeniu</span></span></li>
                     </template>
                   </ul>
                 </div>

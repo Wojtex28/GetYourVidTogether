@@ -573,3 +573,10 @@ table.backups .actions { text-align: right; }
 }
 label.check.disabled { opacity: .55; }
 td.c-status .cpu-tag { display: table; margin: 3px 0 0; }
+
+/* ---- wynik sprawdzenia nieaktualny (v0.10.4) */
+.banner.info { background: rgba(108,140,255,.1); border: 1px solid rgba(108,140,255,.35); }
+.changed-tag {
+  display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 5px; font-size: .7rem;
+  color: var(--accent); border: 1px solid rgba(108,140,255,.45); background: rgba(108,140,255,.1); white-space: nowrap;
+}

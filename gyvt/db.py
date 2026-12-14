@@ -418,13 +418,15 @@ class Database:
             if not row and include_encodes:
                 if root_id is None:
                     row = self._conn.execute(
-                        f"SELECT * FROM jobs WHERE status='queued' AND kind IN ({kind_sql}) ORDER BY position LIMIT 1",
-                        kinds).fetchone()
+                        f"SELECT * FROM jobs q WHERE status='queued' AND kind IN ({kind_sql}) AND NOT EXISTS ("
+                        "SELECT 1 FROM jobs r WHERE r.file_id = q.file_id AND r.kind = q.kind AND r.status = 'running') "
+                        "ORDER BY position LIMIT 1", kinds).fetchone()
                 else:
                     row = self._conn.execute(
                         f"SELECT j.* FROM jobs j JOIN files f ON f.id = j.file_id WHERE j.status='queued' "
-                        f"AND j.kind IN ({kind_sql}) AND f.root_id=? ORDER BY j.position LIMIT 1",
-                        (*kinds, root_id)).fetchone()
+                        f"AND j.kind IN ({kind_sql}) AND f.root_id=? AND NOT EXISTS ("
+                        "SELECT 1 FROM jobs r WHERE r.file_id = j.file_id AND r.kind = j.kind AND r.status = 'running') "
+                        "ORDER BY j.position LIMIT 1", (*kinds, root_id)).fetchone()
         return dict(row) if row else None
 
     def claim_next_job(self, include_encodes: bool, root_id: int | None = None,
@@ -573,6 +575,16 @@ class Database:
                 f"SELECT * FROM jobs WHERE file_id=? AND kind IN ({','.join('?' * len(kinds))}) "
                 "ORDER BY id DESC LIMIT 1", (file_id, *kinds)).fetchone()
         return dict(row) if row else None
+
+    def changed_since(self, root_id: int, since: float) -> list[int]:
+        """Pliki udziału, których zadania (kodowanie/kopia/przeniesienie) zakończyły się albo trwają po `since`."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT DISTINCT j.file_id FROM jobs j JOIN files f ON f.id = j.file_id
+                   WHERE f.root_id=? AND j.kind IN ('encode','copy','move','verify')
+                   AND (j.status IN ('queued','running') OR COALESCE(j.finished_at, 0) > ?)""",
+                (root_id, since)).fetchall()
+        return [r[0] for r in rows]
 
     def job_log(self, job_id: int) -> dict | None:
         with self._lock:
