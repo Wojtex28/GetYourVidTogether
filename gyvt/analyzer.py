@@ -73,7 +73,7 @@ def analyze(info: dict[str, Any], file_size: int, cfg: dict,
     if calib:
         target_bpp = calib["bpp"]
         notes.append(f"Szacunek z {calib['n']} Twoich zakodowanych plików w tej rozdzielczości")
-    target_bitrate = min(vbr, target_bpp * w * h * fps)
+    target_bitrate = min(vbr * 0.8, target_bpp * w * h * fps)  # 0,8 = encoding.MAX_RATE_FRACTION
 
     video_bytes = vbr * duration / 8
     other_bytes = max(file_size - video_bytes, 0)  # audio, napisy, narzut kontenera

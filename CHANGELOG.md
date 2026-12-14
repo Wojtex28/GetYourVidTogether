@@ -1,5 +1,20 @@
 # Zmiany
 
+## v0.10.5 – 2026-12-14
+### Naprawione
+- **Pliki po kompresji potrafiły być większe od oryginału** (u Wojciecha klipy Battlefield 6: udział urósł o 2,4 GB).
+  Przy stałej jakości (CQ/CRF) enkoder dokłada bity w trudnych scenach (dym, cząsteczki, szum, artefakty H.264).
+  - Limit bitrate'u: wynik ma co najwyżej 80% bitrate'u wideo oryginału (`-maxrate`/`-bufsize`, w SVT-AV1 tryb
+    „capped CRF”). Pomijany powyżej 100 Mb/s (granica SVT-AV1; takie nagrania i tak nie rosną).
+    Test: zaszumiony klip H.264 2,5 MB → 9 MB bez limitu, 1,4 MB z limitem.
+  - Bezpiecznik: wynik ≥ 90% oryginału jest odrzucany, a do archiwum trafia kopia oryginału bez zmian
+    (zadanie „Bez zysku” z wyjaśnieniem w Kolejce).
+  - Naprawa gotowych: na karcie udziału „N po kompresji większych lub prawie takich jak oryginał” i przycisk
+    „Zamień na oryginały…” (`/api/shares/{id}/no-gain`). Wynik kompresji jest usuwany z folderu docelowego dopiero
+    po udanej kopii oryginału.
+- „Odzyskane miejsce” na czerwono i jako „urosło o…”, gdy pliki urosły; liczone tylko z ostatniego kodowania pliku.
+- Nagrania: pliki skopiowane bez zmian mają status „Skopiowany ✓” (wcześniej np. „Błąd”/„Przerwany”).
+
 ## v0.10.4 – 2026-12-14
 ### Naprawione
 - Okno „Sprawdź archiwum” / „Zakończ udział” pokazywało stary wynik po „Koduj ponownie” bez żadnej informacji. Teraz widać pasek

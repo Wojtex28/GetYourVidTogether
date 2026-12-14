@@ -7,6 +7,8 @@ const ENC_INFO = {
   hevc_nvenc: "HEVC na karcie NVIDIA", hevc_amf: "HEVC na karcie AMD", hevc_qsv: "HEVC na Intel Quick Sync",
   libx265: "HEVC na procesorze",
 };
+// Wynik kompresji większy (albo prawie taki) jak oryginał – zamiast niego kopia oryginału (encode_queue.NO_GAIN_PREFIX)
+const isNoGain = (err) => (err || "").startsWith("Kompresja nic nie dała");
 const JOB_LABELS = { queued: "W kolejce", running: "Kodowanie", done: "Zakodowany", failed: "Błąd", cancelled: "Przerwany" };
 const FALLBACK_ENCODERS = [
   { name: "libsvtav1", codec: "AV1", hw: "CPU" }, { name: "av1_nvenc", codec: "AV1", hw: "NVIDIA" },
@@ -866,6 +868,24 @@ function gyvt() {
         this.notify(r.added ? "Oryginał trafi do archiwum bez zmian." : "Ten plik już jest kopiowany albo skopiowany.");
       } catch (e) { this.notify(e.message, "bad"); }
     },
+    async fixNoGain(share) {
+      let files = [];
+      try { files = (await api("GET", `/api/shares/${share.id}/no-gain`)).files || []; }
+      catch (e) { return this.notify(e.message, "bad"); }
+      if (!files.length) { this.notify("Nie ma takich plików."); return this.loadShares(); }
+      const extra = files.reduce((a, f) => a + (f.out_size - f.size), 0);
+      const list = files.slice(0, 12).map((f) => `• ${f.rel_path}  (${this.fmtBytes(f.size)} → ${this.fmtBytes(f.out_size)})`).join("\n");
+      if (!confirm(`${share.path}\n\n${files.length} plików po kompresji jest większych albo prawie takich jak oryginał ` +
+                   `(razem ${extra >= 0 ? "+" : "−"}${this.fmtBytes(Math.abs(extra))}).\n\n${list}${files.length > 12 ? `\n… i ${files.length - 12} więcej` : ""}\n\n` +
+                   "Do archiwum trafi kopia oryginału bez zmian. Wynik kompresji zostanie usunięty z folderu docelowego " +
+                   "dopiero po udanej kopii. Oryginałów nic nie zmienia.")) return;
+      try {
+        const r = await api("POST", `/api/shares/${share.id}/no-gain`);
+        await this.pollQueue();
+        this.loadShares();
+        this.notify(`Do skopiowania: ${r.added}` + (this.queue.running ? "" : ". Uruchom kolejkę w zakładce Kolejka."));
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
     async copyFailed() {
       const scoped = this.queueScoped();
       if (!confirm("Skopiować do archiwum bez zmian oryginały, których kompresja się nie udała" +
@@ -929,12 +949,17 @@ function gyvt() {
         if (f.verify_status === "failed") return "Weryfikacja ✗";
         return "Do weryfikacji";
       }
+      if (f.archive_kind === "copy" && f.archive_status === "done") return "Skopiowany ✓";
+      if (f.archive_kind === "copy" && ["queued", "running"].includes(f.archive_status)) return "Do skopiowania";
       if (f.status === "failed" && f.verify_status === "failed") return "Weryfikacja ✗";
+      if (f.status === "cancelled" && isNoGain(f.job_error)) return "Bez zysku";
       return JOB_LABELS[f.status] || "";
     },
     jobClass(f) {
       if (this._live(f.id)) return "job-running";
       if (f.status === "done") return f.verify_status === "passed" ? "job-done" : (f.verify_status === "failed" ? "job-failed" : "job-unverified");
+      if (f.archive_kind === "copy" && f.archive_status === "done") return "job-done";
+      if (f.archive_kind === "copy" && ["queued", "running"].includes(f.archive_status)) return "job-queued";
       return "job-" + f.status;
     },
     jobStatusLabel(j) {
@@ -952,6 +977,7 @@ function gyvt() {
         if (j.kind === "move") return "Przeniesiony ✓";
         return j.verify_status === "passed" ? "Gotowy ✓" : (j.verify_status === "failed" ? "Weryfikacja ✗" : "Do weryfikacji");
       }
+      if (j.status === "cancelled" && isNoGain(j.error)) return "Bez zysku";
       return JOB_LABELS[j.status] || j.status;
     },
     jobRowClass(j) {
