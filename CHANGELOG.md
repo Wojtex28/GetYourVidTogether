@@ -1,5 +1,14 @@
 # Zmiany
 
+## v0.10.4 – 2026-12-14
+### Naprawione
+- Okno „Sprawdź archiwum” / „Zakończ udział” pokazywało stary wynik po „Koduj ponownie” bez żadnej informacji. Teraz widać pasek
+  „Od tego sprawdzenia zmieniło się N nagrań” i znaczek „zmienione po sprawdzeniu” przy pozycjach (`changed_file_ids`
+  w `/api/shares/{id}/validation`, `db.changed_since`).
+- Kolejka nie uruchomi dwóch kodowań tego samego pliku naraz (np. GPU + procesor) – `claim_next_job` pomija plik, który już
+  się koduje. Dwa równoległe kodowania pisały do tego samego wyniku i zapisany rozmiar mógł nie zgadzać się z plikiem
+  („Inny rozmiar niż zapisany”).
+
 ## v0.10.3 – 2026-12-14
 
 - **Fałszywa informacja o obrocie obrazu w uszkodzonych klatkach.** H.264 może nieść instrukcję „obróć obraz o X°”;
