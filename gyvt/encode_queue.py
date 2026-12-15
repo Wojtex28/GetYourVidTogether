@@ -18,6 +18,7 @@ Nieudana weryfikacja → plik roboczy jest kasowany, zadanie ma status błędu z
 from __future__ import annotations
 
 import json
+import re
 import logging
 import os
 import shutil
@@ -32,7 +33,7 @@ from typing import Any
 
 from . import analyzer, verify
 from .db import Database
-from .diagnostics import VIDEO_DECODER_ERR, Diagnostics, _explain_error
+from .diagnostics import VIDEO_DECODER_ERR, Diagnostics, _explain_error, encoder_works
 from .encoding import (CONTAINERS, NAME_SUFFIX_PRESETS, QUALITY_PRESETS, STAGING_DIR_NAME, SUPPORTED_ENCODERS,
                        RECONFIG_RE, audio_repair_command, build_command, choose_container,
                        size_for_changing_resolution, clean_suffix, is_inside, output_path, part_path, remove_quietly, resolve_output_dir,
@@ -66,6 +67,7 @@ AUDIO_INHERITED_PREFIX = "Oryginał ma uszkodzone fragmenty dźwięku"
 # Wynik większy niż ten ułamek oryginału nie jest wart zachowania (traci jakość, a miejsca prawie nie oszczędza):
 # zamiast niego do archiwum trafia kopia oryginału bez zmian.
 NO_GAIN_RATIO = 0.9
+TOO_SMALL_RE = re.compile(r"Frame dimensions are less than the minimum", re.I)
 NO_GAIN_PREFIX = "Kompresja nic nie dała"
 
 
@@ -307,6 +309,9 @@ class EncodeQueue:
         return len(rows)
 
     def notify_added(self, file_ids: list[int]) -> None:
+        with self._lock:  # „Kolejka/udział zakończony” jest już nieaktualne
+            if self._message and self._message.get("kind") == "ok":
+                self._message = None
         self.mark_changed(*file_ids)
         self._wake_all()
 
@@ -784,7 +789,9 @@ class EncodeQueue:
         if r.aborted:
             return self._handle_abort(job, r.aborted, part)
         failed = r.returncode != 0 or not part.exists() or part.stat().st_size == 0
-        if failed and r.reconfig:
+        too_small = failed and any(TOO_SMALL_RE.search(l) for l in r.lines)
+        header_ok = min(int(info.get("width") or 0), int(info.get("height") or 0)) >= 144
+        if failed and (r.reconfig or (too_small and header_ok)):
             # Rozdzielczość zmienia się w trakcie nagrania (np. gra w oknie) – enkoder karty tego nie obsłuży.
             # Druga próba w stałym rozmiarze (największym, jaki wystąpił).
             remove_quietly(part)
@@ -796,6 +803,7 @@ class EncodeQueue:
             except ValueError as exc:
                 return self._fail(job, str(exc))
             what = (f"Rozdzielczość zmieniała się w trakcie nagrania ({', '.join(seen[:4])})" if len(seen) > 1
+                    else "Uszkodzone klatki o nieprawidłowym rozmiarze" if too_small and not r.reconfig
                     else "Parametry obrazu zmieniały się w trakcie nagrania (uszkodzone klatki)")
             notes = ([container_note] if container_note else []) + notes2 + [
                 f"{what} – zakodowano w stałym rozmiarze {size[0]}×{size[1]}: fragmenty o innym rozmiarze "
@@ -814,6 +822,15 @@ class EncodeQueue:
             lines = [l for l in r.lines if not l.startswith("Svt[")]
             error = _explain_error(encoder, "\n".join(lines), r.returncode)
             encoder_broken = any("Error while opening encoder" in l for l in lines)
+            if encoder_broken:
+                # Enkoder nie wystartował – ale często przez sam plik (np. uszkodzone klatki o złym rozmiarze).
+                # Szybki test na obrazie testowym: działa → problem tylko tego pliku, kolejka idzie dalej.
+                works, why = encoder_works(bins.ffmpeg, encoder, ten_bit)
+                if works:
+                    encoder_broken = False
+                    error += " (Enkoder działa – problem dotyczy tylko tego pliku.)"
+                else:
+                    log.warning("Test enkodera %s nieudany: %s", encoder, why)
             self._fail(job, error)
             self.db.update_job(job["id"], log_tail="\n".join(list(lines)[-60:] + [f"(kod wyjścia {r.returncode})"]))
             if encoder_broken:  # kolejne pliki skończyłyby się tak samo

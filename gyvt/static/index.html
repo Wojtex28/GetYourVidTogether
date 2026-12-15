@@ -693,7 +693,10 @@
                     x-text="queue.focus_root ? 'tylko ' + rootLabel(queue.focus_root) : 'wszystkie udziały po kolei'"></span>
             </div>
             <div class="small muted" x-show="queueStats(true).queued">
-              <span x-text="(queueScoped() ? 'W tym udziale: ' : '') + queueStats(true).queued + ' w kolejce · ' + fmtDur(qs().remaining_duration) + ' nagrań · ' + fmtBytes(qs().remaining_size)"></span>
+              <span x-text="(queueScoped() ? 'W tym udziale: ' : '') + (queueStats(true).encodes
+                ? queueStats(true).encodes + ' do kodowania · ' + fmtDur(qs().remaining_duration) + ' nagrań · ' + fmtBytes(qs().remaining_size)
+                : '') + (queueStats(true).encodes && queueStats(true).other ? ' · ' : '')
+                + (queueStats(true).other ? queueStats(true).other + ' do skopiowania / sprawdzenia' : '')"></span>
               <template x-if="!queueScoped() && queue.stats.eta_total">
                 <span x-text="' · gotowe za ok. ' + fmtEta(queue.stats.eta_total)"></span>
               </template>

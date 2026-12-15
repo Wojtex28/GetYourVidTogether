@@ -80,9 +80,9 @@ def _system_info() -> dict[str, Any]:
     return info
 
 
-def _test_encoder(ffmpeg: str, enc: dict, pix: str) -> tuple[bool, float | None, str | None]:
+def _test_encoder(ffmpeg: str, enc: dict, pix: str, frames: int = TEST_FRAMES) -> tuple[bool, float | None, str | None]:
     args = [ffmpeg, "-hide_banner", "-nostdin", "-v", "error", *TEST_INPUT,
-            "-frames:v", str(TEST_FRAMES), "-pix_fmt", pix, "-c:v", enc["name"], *enc["args"],
+            "-frames:v", str(frames), "-pix_fmt", pix, "-c:v", enc["name"], *enc["args"],
             "-f", "null", "-"]
     start = time.perf_counter()
     try:
@@ -94,7 +94,16 @@ def _test_encoder(ffmpeg: str, enc: dict, pix: str) -> tuple[bool, float | None,
     elapsed = time.perf_counter() - start
     if res.returncode != 0:
         return False, None, _explain_error(enc["name"], res.stderr or "", res.returncode)
-    return True, TEST_FRAMES / elapsed if elapsed > 0 else None, None
+    return True, frames / elapsed if elapsed > 0 else None, None
+
+
+def encoder_works(ffmpeg: str, encoder: str, ten_bit: bool) -> tuple[bool, str | None]:
+    """Szybki test enkodera na obrazie testowym – czy błąd dotyczy enkodera, czy tylko jednego pliku."""
+    enc = next((e for e in ENCODERS if e["name"] == encoder), None)
+    if not enc:
+        return True, None
+    ok, _, err = _test_encoder(ffmpeg, enc, enc["pix10"] if ten_bit else enc["pix8"], frames=30)
+    return ok, err
 
 
 _HINTS = [
@@ -118,6 +127,9 @@ _ERROR_WORDS = ("error", "failed", "invalid", "cannot", "could not", "unable", "
 
 
 def _explain_error(encoder: str, stderr: str, code: int) -> str:
+    if re.search(r"Frame dimensions are less than the minimum", stderr, re.I):
+        return ("Uszkodzony oryginał – dekoder zwraca klatki o nieprawidłowym (zbyt małym) rozmiarze, których karta "
+                "nie zakoduje. Jeśli plik nie odtwarza się poprawnie, użyj „Kopiuj bez zmian”.")
     lines = [l.strip() for l in stderr.splitlines() if l.strip()]
     decoder_lines = [l for l in lines if _DECODER_NOISE.search(l)]
 

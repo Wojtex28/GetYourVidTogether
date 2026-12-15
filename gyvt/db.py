@@ -376,6 +376,14 @@ class Database:
                                                       and not force)):
                     skipped += 1
                     continue
+                if kind == "encode" and not force and self._conn.execute(
+                        "SELECT 1 FROM jobs e WHERE e.id = (SELECT MAX(id) FROM jobs WHERE file_id=? AND kind='encode') "
+                        "AND e.status='cancelled' AND e.error LIKE 'Kompresja nic nie dała%' AND EXISTS ("
+                        "SELECT 1 FROM jobs c WHERE c.id = (SELECT MAX(id) FROM jobs WHERE file_id=? "
+                        "AND kind IN ('copy','move')) AND c.status='done')", (fid, fid)).fetchone():
+                    # „Bez zysku” – w archiwum jest już kopia oryginału; ponownie tylko przez „Koduj ponownie”
+                    skipped += 1
+                    continue
                 target = None
                 source = None
                 if kind == "move":
@@ -535,8 +543,13 @@ class Database:
                    JOIN files f ON f.id=j.file_id WHERE j.kind='encode' AND j.status='done'
                    AND j.id = (SELECT MAX(id) FROM jobs WHERE file_id = j.file_id AND kind = 'encode')""" + scope,
                 args).fetchone()
+            # pozostałe zadania (kopie, przeniesienia, weryfikacje) – też trzeba móc je uruchomić
+            other = self._conn.execute(
+                "SELECT COUNT(*) FROM jobs j JOIN files f ON f.id=j.file_id "
+                "WHERE j.kind IN ('copy','move','verify') AND j.status='queued'" + scope, args).fetchone()[0]
         return {
             "counts": counts,
+            "queued_other": other,
             "verified": verify.get("passed", 0),
             "unverified": verify.get("none", 0),
             "verify_failed": verify.get("failed", 0),

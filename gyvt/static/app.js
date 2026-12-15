@@ -759,7 +759,9 @@ function gyvt() {
     queueStats(scoped = false) {
       const st = scoped ? this.qs() : this.queue.stats;
       const c = (st && st.counts) || {};
-      return { queued: c.queued || 0, running: c.running || 0, done: c.done || 0, failed: c.failed || 0 };
+      const other = (st && st.queued_other) || 0;  // kopie/przeniesienia/weryfikacje
+      return { queued: (c.queued || 0) + other, encodes: c.queued || 0, other,
+               running: c.running || 0, done: c.done || 0, failed: c.failed || 0 };
     },
     queueActiveCount() {
       return (this.queue.queued_total_all || 0) + (this.queue.currents || []).length;
