@@ -1,5 +1,22 @@
 # Zmiany
 
+## v0.11.0 – 2026-12-15
+### Naprawione
+- **Wyniki ze „śmieciami” zamiast obrazu.** Uszkodzone klipy ShadowPlay (u Wojciecha: CS2, pierwsze ~40 s to losowe
+  bajty) zawierają fałszywe „nagłówki strumienia” (SPS/PPS), które nadpisywały prawdziwe – cała dalsza, w oryginale
+  czysta, część dekodowała się jako śmieci i tak była kodowana. Weryfikacja techniczna tego nie wykrywała.
+  - Wykrywanie podczas kodowania (`sps_id … out of range`, `non-existing PPS`, `crop values invalid`) i druga próba
+    z pominięciem nagłówków wewnątrz strumienia (`-bsf:v filter_units=remove_types=7|8`, HEVC: 32|33|34; tylko MP4/MOV,
+    gdzie prawdziwe nagłówki są w opisie ścieżki).
+### Dodane
+- **Porównanie obrazu po każdym kodowaniu** (`visual.py`): 5 punktów nagrania, klatka wyniku vs najlepiej pasująca
+  klatka oryginału z okna ±1 s (64×36, skala szarości, korelacja). Dobry wynik ~0,95–1,0, śmieci ~0,0–0,3.
+  Obraz niezgodny → druga próba bez nagłówków; nadal niezgodny → wynik odrzucony, **do archiwum trafia oryginał bez
+  zmian** (zadanie „Obraz niezgodny → kopia”).
+- „Sprawdź archiwum” – tryb **Obraz**: porównanie obrazu każdego skompresowanego nagrania z oryginałem, przycisk
+  **„Zastąp oryginałami”** (kopia oryginału, wynik usuwany po udanej kopii) obok „Koduj ponownie”. W udziałach bez
+  oryginałów: lista „Do obejrzenia” – nagrania, których oryginał miał uszkodzone klatki.
+
 ## v0.10.10 – 2026-12-15
 Przegląd całej aplikacji pod kątem błędów typu „niewidoczny przycisk / ślepa uliczka”.
 ### Naprawione

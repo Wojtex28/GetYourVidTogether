@@ -31,11 +31,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import analyzer, verify
+from . import analyzer, verify, visual
 from .db import Database
 from .diagnostics import VIDEO_DECODER_ERR, Diagnostics, _explain_error, encoder_works
 from .encoding import (CONTAINERS, NAME_SUFFIX_PRESETS, QUALITY_PRESETS, STAGING_DIR_NAME, SUPPORTED_ENCODERS,
-                       RECONFIG_RE, audio_repair_command, build_command, choose_container,
+                       PARAMSET_ERR_RE, RECONFIG_RE, audio_repair_command, build_command, choose_container,
+                       param_set_types,
                        size_for_changing_resolution, clean_suffix, is_inside, output_path, part_path, remove_quietly, resolve_output_dir,
                        same_file)
 from .ffmpeg import ProbeError, find_binaries, popen, probe, run
@@ -67,6 +68,7 @@ AUDIO_INHERITED_PREFIX = "Oryginał ma uszkodzone fragmenty dźwięku"
 # Wynik większy niż ten ułamek oryginału nie jest wart zachowania (traci jakość, a miejsca prawie nie oszczędza):
 # zamiast niego do archiwum trafia kopia oryginału bez zmian.
 NO_GAIN_RATIO = 0.9
+VISUAL_FAIL_PREFIX = "Obraz po kompresji nie zgadzał się z oryginałem"
 TOO_SMALL_RE = re.compile(r"Frame dimensions are less than the minimum", re.I)
 NO_GAIN_PREFIX = "Kompresja nic nie dała"
 
@@ -83,6 +85,7 @@ class RunResult:
     aborted: str | None = None  # None | "requeue" | "cancel"
     video_decode_errors: int = 0  # błędy odczytu klatek oryginału (uszkodzone źródło)
     reconfig: list[str] = field(default_factory=list)  # zmiany rozdzielczości/formatu w trakcie nagrania
+    fake_headers: int = 0  # „nagłówki strumienia” z losowych bajtów (sps_id out of range, non-existing PPS…)
 
 
 @dataclass
@@ -553,6 +556,8 @@ class EncodeQueue:
                     tail.append(line)
                     if VIDEO_DECODER_ERR.match(line):
                         res.video_decode_errors += 1
+                        if PARAMSET_ERR_RE.search(line):
+                            res.fake_headers += 1
                     elif RECONFIG_RE.search(line) and len(res.reconfig) < 50:
                         res.reconfig.append(line)
 
@@ -785,6 +790,7 @@ class EncodeQueue:
             self._current["ten_bit"] = ten_bit
         self.mark_changed(f["id"])
 
+        fixed = None
         r = self._run_ffmpeg(cmd, media_duration, low_priority)
         if r.aborted:
             return self._handle_abort(job, r.aborted, part)
@@ -796,6 +802,7 @@ class EncodeQueue:
             # Druga próba w stałym rozmiarze (największym, jaki wystąpił).
             remove_quietly(part)
             size, seen = size_for_changing_resolution(info, r.reconfig)
+            fixed = size
             try:
                 cmd, notes2 = build_command(bins.ffmpeg, f["path"], str(part), f["probe"], info, encoder, quality,
                                             ten_bit, target_bpp, container, sample_range,
@@ -841,6 +848,54 @@ class EncodeQueue:
                         "Wybierz inny enkoder albo uruchom Diagnostykę.")}
             log.warning("Błąd kodowania %s: %s", f["rel_path"], lines[-3:])
             return
+
+        if not is_sample:
+            # --- czy obraz wyniku to naprawdę to samo nagranie (uszkodzone nagłówki potrafią zamienić
+            #     cały wynik w śmieci, choć plik jest poprawny technicznie)
+            strippable = param_set_types(f["probe"]) is not None
+            fake_headers = strippable and (r.fake_headers > 0 or any(PARAMSET_ERR_RE.search(l) for l in r.lines))
+            vis = None if fake_headers else self._visual_check(bins, f, part, duration)
+            if strippable and (fake_headers or (vis is not None and not vis["ok"])):
+                why = ("fałszywe nagłówki strumienia w uszkodzonym oryginale" if fake_headers
+                       else f"obraz nie zgadzał się z oryginałem ({visual.describe(vis)})")
+                log.info("%s: %s – druga próba bez nagłówków wewnątrz strumienia", f["rel_path"], why)
+                remove_quietly(part)
+                try:
+                    cmd, notes2 = build_command(bins.ffmpeg, f["path"], str(part), f["probe"], info, encoder, quality,
+                                                ten_bit, target_bpp, container, None,
+                                                creation_time=iso_utc(source_times(f["path"])[0]), fixed_size=fixed,
+                                                strip_param_sets=True)
+                except ValueError as exc:
+                    return self._fail(job, str(exc))
+                notes = ([container_note] if container_note else []) + notes2 + [n for n in notes if n not in notes2]
+                notes.append(f"Uszkodzony oryginał ({why}) – zakodowano z pominięciem nagłówków wewnątrz strumienia "
+                             "(zostają prawdziwe z opisu ścieżki).")
+                self.db.update_job(job["id"], command=subprocess.list2cmdline(cmd), notes_json=json.dumps(notes))
+                with self._lock:
+                    if self._current:
+                        self._current.update(progress=0.0, out_size=0, eta=None, phase="encode")
+                r = self._run_ffmpeg(cmd, media_duration, low_priority)
+                if r.aborted:
+                    return self._handle_abort(job, r.aborted, part)
+                if r.returncode != 0 or not part.exists() or part.stat().st_size == 0:
+                    vis = {"ok": False, "scores": [], "bad": 0, "checked": 0}
+                else:
+                    vis = self._visual_check(bins, f, part, duration)
+                encode_wall = time.time() - started
+            if vis is not None and not vis["ok"]:
+                # Nie da się zakodować tak, żeby obraz zgadzał się z oryginałem – oryginał trafia do archiwum
+                # bez zmian (nic nie tracimy).
+                remove_quietly(part)
+                msg = (f"{VISUAL_FAIL_PREFIX} ({visual.describe(vis)}) – do archiwum trafi kopia oryginału bez zmian"
+                       if vis.get("checked") else
+                       f"{VISUAL_FAIL_PREFIX} (nie udało się zakodować czytelnego obrazu) – do archiwum trafi kopia "
+                       "oryginału bez zmian")
+                self.db.update_job(job["id"], status="cancelled", error=msg, finished_at=time.time(), progress=1.0,
+                                   notes_json=json.dumps(notes))
+                self.db.add_jobs([f["id"]], "copy")
+                self.notify_added([f["id"]])
+                log.warning("Obraz niezgodny: %s – kopia oryginału (%s)", f["rel_path"], visual.describe(vis))
+                return
 
         fps = r.frames / encode_wall if encode_wall > 0 and r.frames else None
         out_size = part.stat().st_size
@@ -1034,6 +1089,18 @@ class EncodeQueue:
             return
         remove_quietly(copy_path)
         self.db.update_job(copy_job["id"], status="cancelled", error="Zastąpiona plikiem po kompresji")
+
+    def _visual_check(self, bins: Any, f: dict, part: Path, duration: float) -> dict | None:
+        """Porównanie kilku klatek wyniku z oryginałem (patrz visual.py). None = nie dało się sprawdzić."""
+        with self._lock:
+            if self._current:
+                self._current.update(phase="visual")
+        try:
+            res = visual.compare(bins.ffmpeg, f["path"], str(part), duration)
+        except Exception as exc:  # porównanie to dodatkowe zabezpieczenie – jego błąd nie blokuje kodowania
+            log.warning("Porównanie obrazu %s nieudane: %s", f["rel_path"], exc)
+            return None
+        return res if res.get("checked") else None
 
     def _superseded_encode(self, f: dict, out_dir: str) -> dict | None:
         """Gotowy wynik kompresji tego pliku w folderze docelowym (zastąpi go kopia oryginału)."""

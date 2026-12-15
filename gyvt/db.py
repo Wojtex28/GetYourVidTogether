@@ -403,7 +403,8 @@ class Database:
                     continue
                 if kind == "encode" and not force and self._conn.execute(
                         "SELECT 1 FROM jobs e WHERE e.id = (SELECT MAX(id) FROM jobs WHERE file_id=? AND kind='encode') "
-                        "AND e.status='cancelled' AND e.error LIKE 'Kompresja nic nie dała%' AND EXISTS ("
+                        "AND e.status='cancelled' AND (e.error LIKE 'Kompresja nic nie dała%' "
+                        "OR e.error LIKE 'Obraz po kompresji nie zgadzał się%') AND EXISTS ("
                         "SELECT 1 FROM jobs c WHERE c.id = (SELECT MAX(id) FROM jobs WHERE file_id=? "
                         "AND kind IN ('copy','move')) AND c.status='done')", (fid, fid)).fetchone():
                     # „Bez zysku” – w archiwum jest już kopia oryginału; ponownie tylko przez „Koduj ponownie”

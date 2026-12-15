@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from . import archive, extras, verify
+from . import archive, extras, verify, visual
 from .encoding import PART_MARK, is_inside, resolve_output_dir, same_file
 from .ffmpeg import ProbeError, probe
 
@@ -38,6 +38,7 @@ LABELS = {
     "unreadable": "Nie da się odczytać pliku",
     "structure": "Nie zgadza się z oryginałem",
     "date": "Inna data niż oryginał",
+    "visual": "Obraz niezgodny z oryginałem",
 }
 
 
@@ -46,10 +47,12 @@ def _key(p: str | os.PathLike) -> str:
 
 
 class ShareValidator:
-    def __init__(self, db, ffprobe_path: Callable[[], str | None], cfg: dict | None = None):
+    def __init__(self, db, ffprobe_path: Callable[[], str | None], cfg: dict | None = None,
+                 ffmpeg_path: Callable[[], str | None] | None = None):
         self.db = db
         self.cfg = cfg
         self._ffprobe = ffprobe_path
+        self._ffmpeg = ffmpeg_path or (lambda: None)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._cancel = False
@@ -60,14 +63,17 @@ class ShareValidator:
         with self._lock:
             return dict(self.state)
 
-    def start(self, root: dict, deep: bool) -> dict[str, Any]:
+    def start(self, root: dict, deep: bool, visual_check: bool = False) -> dict[str, Any]:
         with self._lock:
             if self.state.get("running"):
                 raise RuntimeError("Sprawdzanie innego udziału już trwa")
             self._cancel = False
+            deep = deep or visual_check
             self.state = {"running": True, "root_id": root["id"], "root": root["path"], "deep": deep,
+                          "visual": visual_check,
                           "done": 0, "total": 0, "phase": "Przygotowuję…", "started_at": time.time()}
-            self._thread = threading.Thread(target=self._run, args=(root, deep), daemon=True, name="validate")
+            self._thread = threading.Thread(target=self._run, args=(root, deep, visual_check), daemon=True,
+                                            name="validate")
             self._thread.start()
             return dict(self.state)
 
@@ -85,9 +91,9 @@ class ShareValidator:
         with self._lock:
             self.state.update(kw)
 
-    def _run(self, root: dict, deep: bool) -> None:
+    def _run(self, root: dict, deep: bool, visual_check: bool = False) -> None:
         try:
-            result = self._validate(root, deep)
+            result = self._validate(root, deep, visual_check)
             if result is None:
                 self._set(running=False, cancelled=True, phase="Przerwane")
                 return
@@ -97,11 +103,13 @@ class ShareValidator:
             log.exception("Sprawdzanie udziału nie powiodło się")
             self._set(running=False, error=str(exc), phase="Błąd")
 
-    def _validate(self, root: dict, deep: bool) -> dict | None:
+    def _validate(self, root: dict, deep: bool, visual_check: bool = False) -> dict | None:
         out_dir = resolve_output_dir(root["path"], root.get("output_dir"))
         files = self.db.list_files(root["id"])
         self._set(total=len(files), phase="Sprawdzam nagrania…")
         ffprobe = self._ffprobe() if deep else None
+        ffmpeg = self._ffmpeg() if visual_check else None
+        suspects: list[dict] = []  # bez oryginału nie da się porównać – nagrania z uszkodzonym oryginałem do obejrzenia
 
         problems: list[dict] = []
         dates: list[dict] = []
@@ -166,6 +174,19 @@ class ShareValidator:
                                          "detail": "; ".join(issues)})
                         continue
 
+            if visual_check and kind == "encode":
+                if ffmpeg and os.path.exists(f["path"]):
+                    self._set(current=f["rel_path"] + " – porównuję obraz")
+                    res = visual.compare(ffmpeg, f["path"], target, float(f.get("duration") or 0))
+                    if res.get("checked") and not res["ok"]:
+                        problems.append({**item, "kind": "visual", "label": LABELS["visual"],
+                                         "detail": visual.describe(res)})
+                        continue
+                else:
+                    job = self.db.get_job(f["job_id"]) if f.get("job_id") else None
+                    if job and "uszkodzone klatki obrazu" in (job.get("notes_json") or ""):
+                        suspects.append({**item, "detail": "oryginał miał uszkodzone klatki – obejrzyj wynik"})
+
             src_mtime = _mtime(f["path"]) or f.get("mtime")
             if src_mtime and abs(out_mtime - float(src_mtime)) > DATE_TOLERANCE:
                 dates.append({**item, "kind": "date", "label": LABELS["date"],
@@ -203,7 +224,8 @@ class ShareValidator:
         self._match_renamed(problems, unknown)
 
         result = {
-            "root_id": root["id"], "root": root["path"], "output": out_dir, "deep": deep,
+            "root_id": root["id"], "root": root["path"], "output": out_dir, "deep": deep, "visual": visual_check,
+            "suspects": suspects,
             "checked_at": time.time(), "total": len(files), "ok": ok,
             "problems": problems, "dates": dates, "extras": unknown, "other": other,
         }

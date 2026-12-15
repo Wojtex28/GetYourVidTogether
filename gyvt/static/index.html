@@ -1222,6 +1222,10 @@
               <label class="check"><input type="radio" value="deep" x-model="check.mode">
                 <span><strong>Dokładne</strong> – to samo plus odczyt każdego pliku przez ffprobe: długość i ścieżki
                   audio zgodne z oryginałem. Przy NAS-ie może potrwać kilka–kilkanaście minut.</span></label>
+              <label class="check"><input type="radio" value="visual" x-model="check.mode">
+                <span><strong>Obraz</strong> – dokładne plus porównanie kilku klatek każdego skompresowanego nagrania
+                  z oryginałem (wykrywa wyniki ze „śmieciami” zamiast obrazu). Kilka sekund na nagranie – przy setkach
+                  plików nawet godzina.</span></label>
               <p class="small muted">Sprawdzanie tylko czyta pliki. Nic nie zmienia, dopóki sam nie klikniesz poprawki niżej.</p>
             </div>
           </template>
@@ -1234,7 +1238,7 @@
               <div class="banner" :class="check.result.ok_all ? 'ok' : 'warn'">
                 <strong x-text="check.result.ok_all ? 'Wszystko na miejscu.' : 'Są rzeczy do wyjaśnienia.'"></strong>
                 <span x-text="' ' + check.result.ok + ' z ' + check.result.total + ' nagrań jest w archiwum i się zgadza. Sprawdzono ' +
-                  new Date(check.result.checked_at * 1000).toLocaleString('pl-PL') + (check.result.deep ? ' (dokładnie).' : ' (szybko).')"></span>
+                  new Date(check.result.checked_at * 1000).toLocaleString('pl-PL') + (check.result.visual ? ' (z porównaniem obrazu).' : check.result.deep ? ' (dokładnie).' : ' (szybko).')"></span>
               </div>
               <div class="banner info" x-show="(check.changed || []).length">
                 <strong x-text="'Od tego sprawdzenia zmieniło się ' + check.changed.length + ' nagrań'"></strong>
@@ -1278,14 +1282,32 @@
                 <div class="fin-group bad">
                   <div class="fin-title row between">
                     <strong x-text="'Problemy z plikami w archiwum: ' + checkGroup('broken').length"></strong>
-                    <button class="btn small" @click="checkReencode()" x-show="checkGroup('broken').some(p => p.job_kind === 'encode')">Koduj ponownie</button>
-                    <button class="btn small" @click="checkRecopy()" x-show="checkGroup('broken').some(p => p.job_kind === 'copy')">Skopiuj ponownie</button>
+                    <span class="btn-row">
+                      <button class="btn small" @click="checkReencode()" x-show="checkGroup('broken').some(p => p.job_kind === 'encode')">Koduj ponownie</button>
+                      <button class="btn small" @click="checkUseOriginals()" x-show="checkGroup('broken').some(p => p.kind === 'visual')"
+                              title="Archiwum dostanie oryginał bez zmian zamiast wyniku z niezgodnym obrazem">Zastąp oryginałami</button>
+                      <button class="btn small" @click="checkRecopy()" x-show="checkGroup('broken').some(p => p.job_kind === 'copy')">Skopiuj ponownie</button>
+                    </span>
                   </div>
                   <ul class="fin-list">
                     <template x-for="it in checkGroup('broken')" :key="it.file_id">
                       <li class="two-line"><span class="fin-name" x-text="it.rel_path"></span>
                         <span class="small"><span class="bad-text" x-text="it.label"></span> <span class="muted" x-text="'– ' + it.detail"></span>
                           <span class="changed-tag" x-show="checkChanged(it.file_id)">zmienione po sprawdzeniu</span></span></li>
+                    </template>
+                  </ul>
+                </div>
+              </template>
+
+              <template x-if="(check.result.suspects || []).length">
+                <div class="fin-group">
+                  <div class="fin-title"><strong x-text="'Do obejrzenia: ' + check.result.suspects.length"></strong></div>
+                  <p class="small muted">Oryginałów już nie ma, więc obrazu nie da się porównać. Te nagrania miały uszkodzony
+                    oryginał – otwórz je i sprawdź, czy obraz jest w porządku. Jeśli nie, przywróć oryginał z kopii zapasowej.</p>
+                  <ul class="fin-list">
+                    <template x-for="it in check.result.suspects" :key="it.file_id">
+                      <li class="row between"><span class="fin-name" x-text="it.rel_path"></span>
+                        <button class="btn small ghost" @click="openInExplorer(it.target)">Pokaż</button></li>
                     </template>
                   </ul>
                 </div>

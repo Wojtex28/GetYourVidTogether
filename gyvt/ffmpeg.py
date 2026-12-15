@@ -31,6 +31,17 @@ def run(args: list[str], timeout: float | None = None) -> subprocess.CompletedPr
     )
 
 
+def run_bytes(args: list[str], timeout: float | None = None) -> subprocess.CompletedProcess:
+    """Jak run(), ale stdout jako bajty (np. surowe klatki obrazu)."""
+    return subprocess.run(
+        args,
+        capture_output=True,
+        timeout=timeout,
+        stdin=subprocess.DEVNULL,
+        creationflags=_NO_WINDOW,
+    )
+
+
 _BELOW_NORMAL = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
 
 
