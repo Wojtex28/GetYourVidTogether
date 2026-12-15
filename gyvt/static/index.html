@@ -1022,9 +1022,11 @@
                       <button class="btn small" @click="enqueueState('pending', 'encode')">Do kolejki kompresji</button>
                     </template>
                     <template x-if="st.key === 'copy_failed'">
-                      <button class="btn small" @click="enqueueState(st.key, 'copy', true)">Skopiuj ponownie</button>
-                      <button class="btn small" x-show="st.examples.some(e => e.includes('Plik źródłowy nie istnieje'))" @click="forgetMissing()"
-                              title="Oryginał został usunięty z dysku – usuń to nagranie z listy udziału (nic na dysku się nie zmienia)">Usuń z listy (brak oryginału)</button>
+                      <span class="btn-row">
+                        <button class="btn small" @click="enqueueState(st.key, 'copy', true)">Skopiuj ponownie</button>
+                        <button class="btn small" x-show="st.examples.some(e => e.includes('Plik źródłowy nie istnieje'))" @click="forgetMissing()"
+                                title="Oryginał został usunięty z dysku – usuń to nagranie z listy udziału (nic na dysku się nie zmienia)">Usuń z listy (brak oryginału)</button>
+                      </span>
                     </template>
                     <template x-if="st.key === 'encode_failed'">
                       <button class="btn small" @click="enqueueState(st.key, 'copy')" title="Archiwum dostanie oryginał bez zmian (np. gdy oryginał jest uszkodzony)">Skopiuj bez zmian</button>

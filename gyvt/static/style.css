@@ -587,3 +587,5 @@ td.c-status .cpu-tag { display: table; margin: 3px 0 0; }
   margin-top: 8px; padding: 6px 10px; border-radius: 8px;
   background: rgba(242, 184, 75, .08); border: 1px solid rgba(242, 184, 75, .35);
 }
+
+.btn-row { display: inline-flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }

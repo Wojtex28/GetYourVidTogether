@@ -1,5 +1,10 @@
 # Zmiany
 
+## v0.10.10 – 2026-12-15
+### Naprawione
+- Przycisk „Usuń z listy (brak oryginału)” z v0.10.9 się nie pokazywał: w `<template x-if>` Alpine renderuje tylko
+  pierwszy element, a były dwa przyciski. Teraz są w jednym `<span class="btn-row">`.
+
 ## v0.10.9 – 2026-12-15
 ### Dodane
 - Archiwum docelowe: przy „Kopiowanie nieudane – Plik źródłowy nie istnieje” przycisk **„Usuń z listy (brak oryginału)”**
