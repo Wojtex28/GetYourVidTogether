@@ -1150,7 +1150,7 @@
             <div class="banner warn" x-show="finish.data.extras_running">Kopiowanie pozostałych plików już trwa – tym razem ich nie dodam.</div>
 
             <div class="banner warn" x-show="finish.data.attention_total">
-              <span x-text="finish.data.attention_total + ' nagrań wymaga uwagi (nieudane kodowanie lub weryfikacja albo wynik zniknął z folderu docelowego) – tego okno nie ruszy. '"></span>
+              <span x-text="finish.data.attention_total + ' nagrań wymaga uwagi (nieudane kodowanie, kopiowanie lub weryfikacja albo wynik zniknął z folderu docelowego) – tego okno nie ruszy. '"></span>
               <a href="#" @click.prevent="finishGoArchive()">Pokaż w Archiwum docelowym</a>
             </div>
             <p class="small muted" x-show="finish.data.in_progress" x-text="finish.data.in_progress + ' nagrań jest już w kolejce albo w trakcie.'"></p>
