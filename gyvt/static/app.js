@@ -716,6 +716,8 @@ function gyvt() {
     },
     async enqueueState(state, kind, force = false) {
       const ids = new Set(this.archIds(state));
+      // nie this.files (może być jeszcze niewczytane albo z innego udziału) – pliki prosto z planu archiwum
+      if (ids.size && !this.files.some((f) => ids.has(f.id))) this.files = await api("GET", "/api/files?root_id=" + this.rootId);
       await this.enqueue(this.files.filter((f) => ids.has(f.id)), kind, force);
       await this.loadArchive();
     },
@@ -811,8 +813,12 @@ function gyvt() {
     },
 
     async enqueue(list, kind, force = false) {
-      const ids = list.filter((f) => f.probe_ok).map((f) => f.id);
-      if (!ids.length) return;
+      // kopia bez zmian działa też dla plików, których ffprobe nie odczytał
+      const ids = list.filter((f) => kind === "copy" || f.probe_ok).map((f) => f.id);
+      if (!ids.length) {
+        this.notify("Nic nie dodano – te pliki nie nadają się do tej operacji (np. nieczytelne dla ffprobe).", "bad");
+        return;
+      }
       try {
         const r = await api("POST", "/api/queue/add", { file_ids: ids, kind, force });
         await this.pollQueue();

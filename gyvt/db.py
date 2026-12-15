@@ -7,6 +7,7 @@ zostanie automatycznie podniesiona do nowej wersji przy starcie.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -370,10 +371,13 @@ class Database:
                     skipped += 1
                     continue
                 last = self._conn.execute(
-                    "SELECT status FROM jobs WHERE file_id=? AND kind=? ORDER BY id DESC LIMIT 1",
+                    "SELECT status, output_path FROM jobs WHERE file_id=? AND kind=? ORDER BY id DESC LIMIT 1",
                     (fid, kind)).fetchone()
+                # kopia „gotowa”, ale pliku w archiwum już nie ma → można skopiować jeszcze raz
+                gone = bool(last and kind == "copy" and last[0] == "done"
+                            and not (last[1] and os.path.exists(last[1])))
                 if last and (last[0] in JOB_ACTIVE or (last[0] == "done" and kind in ("encode", "copy", "move")
-                                                      and not force)):
+                                                      and not force and not gone)):
                     skipped += 1
                     continue
                 if kind == "encode" and not force and self._conn.execute(
