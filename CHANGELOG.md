@@ -1,5 +1,10 @@
 # Zmiany
 
+## v0.10.8 – 2026-12-15
+### Naprawione
+- Okno „Dokończ archiwum…” nie pokazywało plików z nieudanym kopiowaniem (i czekających na weryfikację) – wyglądało,
+  jakby nie było nic do zrobienia, choć jedno nagranie brakowało. Teraz są w „wymaga uwagi” z odnośnikiem do Archiwum.
+
 ## v0.10.7 – 2026-12-15
 ### Naprawione
 - **Pętla „Skopiuj bez zmian” → sprawdzenie → dalej „Kodowanie nieudane”.** Gdy kopia oryginału się nie udała

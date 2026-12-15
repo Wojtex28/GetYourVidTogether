@@ -170,7 +170,7 @@ def preview(root: dict, files: list[dict], suffix: str = "") -> dict[str, Any]:
         ext = Path(f.get("job_output") or "x.mp4").suffix.lstrip(".") or "mp4"
         return str(output_path(out_dir, root["path"], f["rel_path"], ext, suffix))
 
-    attention = {k: len(groups[k]) for k in ("verify_failed", "encode_failed", "missing")}
+    attention = {k: len(groups[k]) for k in ("verify_failed", "encode_failed", "copy_failed", "missing", "needs_verify")}
     return {
         "root_id": root["id"],
         "root": root["path"],
