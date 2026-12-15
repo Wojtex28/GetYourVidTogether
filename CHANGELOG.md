@@ -1,9 +1,24 @@
 # Zmiany
 
 ## v0.10.10 – 2026-12-15
+Przegląd całej aplikacji pod kątem błędów typu „niewidoczny przycisk / ślepa uliczka”.
 ### Naprawione
 - Przycisk „Usuń z listy (brak oryginału)” z v0.10.9 się nie pokazywał: w `<template x-if>` Alpine renderuje tylko
-  pierwszy element, a były dwa przyciski. Teraz są w jednym `<span class="btn-row">`.
+  pierwszy element. Teraz oba przyciski są w jednym `<span class="btn-row">`.
+- Karta udziału i Archiwum docelowe liczyły pliki inaczej: nieudana kopia była na karcie „do skopiowania” (a okno
+  „Dokończ archiwum” nic z nią nie robiło), plik bez kodowania z nieudaną kopią nie był liczony jako błąd (NULL w SQL),
+  pliki czekające na weryfikację nie były liczone wcale. Teraz kategorie na karcie = stany w Archiwum
+  (+ „N do weryfikacji” na karcie).
+- „Sprawdź archiwum”: uszkodzona/brakująca **kopia** nie miała żadnego przycisku naprawy – jest „Skopiuj ponownie”;
+  kopia może zastąpić własną wcześniejszą, uszkodzoną kopię (`db.wrote_path`), ale nigdy obcego pliku.
+- Okno „Dokończ archiwum”: „czekają na weryfikację” nie trafia już do „tego okno nie ruszy” (okno je weryfikuje).
+- Archiwum docelowe: tekst pod „Dokończ archiwum” mówi o pozycjach wymagających decyzji; rozmiar przy
+  „Kopiowanie nieudane” = rozmiar oryginału. Kolejka: „Pokaż” także przy gotowych kopiach.
+- Ikona karty przeglądarki (wcześniej 404 na favicon), nieużywane importy.
+### Dodane
+- `tools/check_ui.py` – statyczne sprawdzenie panelu (nieznane nazwy w wyrażeniach Alpine, `x-if` z kilkoma
+  elementami, metody bez `this.`); `tools/ui_smoke.py` – przejście po zakładkach w prawdziwej przeglądarce
+  (błędy JS i HTTP).
 
 ## v0.10.9 – 2026-12-15
 ### Dodane

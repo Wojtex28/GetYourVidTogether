@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 2l11 6-11 6z' fill='%236c8cff'/%3E%3C/svg%3E">
   <title>GetYourVidTogether</title>
   <link rel="stylesheet" href="/static/style.css">
   <script defer src="/static/app.js"></script>
@@ -163,6 +164,7 @@
                     (<span x-text="fmtBytes(s.to_copy_size)"></span>)</span>
                   <span x-show="!s.to_copy" class="muted">Nic do skopiowania</span>
                   <span class="muted" x-show="s.pending" x-text="' · ' + s.pending + ' czeka na kompresję'"></span>
+                  <span class="muted" x-show="s.to_verify" x-text="' · ' + s.to_verify + ' do weryfikacji'"></span>
                 </span>
               </template>
             </div>
@@ -930,7 +932,7 @@
                   </td>
                   <td class="num" x-text="j.started_at && j.finished_at ? fmtEta(j.finished_at - j.started_at) : ''"></td>
                   <td class="actions">
-                    <template x-if="j.status === 'done' && j.kind === 'encode'">
+                    <template x-if="j.status === 'done' && ['encode','copy','move'].includes(j.kind) && j.output_path">
                       <button class="btn small" @click="openInExplorer(j.output_path)">Pokaż</button>
                     </template>
                     <template x-if="j.has_log">
@@ -1277,6 +1279,7 @@
                   <div class="fin-title row between">
                     <strong x-text="'Problemy z plikami w archiwum: ' + checkGroup('broken').length"></strong>
                     <button class="btn small" @click="checkReencode()" x-show="checkGroup('broken').some(p => p.job_kind === 'encode')">Koduj ponownie</button>
+                    <button class="btn small" @click="checkRecopy()" x-show="checkGroup('broken').some(p => p.job_kind === 'copy')">Skopiuj ponownie</button>
                   </div>
                   <ul class="fin-list">
                     <template x-for="it in checkGroup('broken')" :key="it.file_id">

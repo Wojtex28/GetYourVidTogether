@@ -14,7 +14,6 @@ i możliwość przerwania), a ten moduł tylko buduje dla niej komendy.
 from __future__ import annotations
 
 import re
-from typing import Any
 
 VERIFY_MODES = {
     "full": {"label": "Pełna (zalecana)", "description": "Dekoduje cały plik – najpewniejsza, trwa zwykle kilka razy krócej niż kodowanie"},

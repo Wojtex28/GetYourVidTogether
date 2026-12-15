@@ -934,8 +934,12 @@ class EncodeQueue:
         size = src.stat().st_size
 
         superseded = self._superseded_encode(f, out_dir) if job["kind"] == "copy" else None
+        own_copy = (job["kind"] == "copy" and dest.exists() and dest.stat().st_size != size
+                    and self.db.wrote_path(f["id"], str(dest), before_job=job["id"]))
         if dest.exists() and superseded and same_file(dest, superseded["output_path"]):
             pass  # pod tą nazwą leży nasz wynik kompresji (bez dopisku) – kopia oryginału go zastąpi
+        elif own_copy:
+            pass  # nasza wcześniejsza kopia tego pliku jest uszkodzona/niepełna – zastępujemy ją
         elif dest.exists():
             # Ten sam plik już jest na miejscu (np. po przerwanej operacji) – nic do zrobienia.
             if dest.stat().st_size == size:

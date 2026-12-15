@@ -243,6 +243,15 @@ class Database:
             ).fetchall()
         return {r["path"]: (r["size"], r["mtime"], r["probe_ok"]) for r in rows}
 
+    def wrote_path(self, file_id: int, path: str, before_job: int) -> bool:
+        """Czy wcześniejsze zadanie tego pliku (kopia/kodowanie) zapisało plik pod tą ścieżką – tzn. to „nasz” plik."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT output_path FROM jobs WHERE file_id=? AND id<? AND kind IN ('copy','encode','move') "
+                "AND output_path IS NOT NULL", (file_id, before_job)).fetchall()
+        norm = os.path.normcase(os.path.abspath(path))
+        return any(os.path.normcase(os.path.abspath(r[0])) == norm for r in rows)
+
     def forget_missing_originals(self, root_id: int) -> list[str]:
         """Usuwa z listy (tylko z bazy!) nagrania udziału, których oryginału nie ma już na dysku –
         to samo, co robi ponowny skan, ale bez czytania całego udziału. Na dysku nic nie jest zmieniane."""
@@ -695,8 +704,10 @@ class Database:
         """Szybkie liczniki dla kart udziałów (bez dotykania dysku)."""
         no_gain = NO_GAIN_SQL
         # plik "bezczynny": nie ma kodowania ani kopii (gotowej, w kolejce, nieudanej)
+        # (te same kategorie co archive.classify – karta i Archiwum docelowe muszą się zgadzać)
         idle = ("COALESCE(j.status, '') NOT IN ('done','queued','running','failed')"
-                " AND COALESCE(c.status, '') NOT IN ('done','queued','running')")
+                " AND COALESCE(c.status, '') NOT IN ('done','queued','running','failed')")
+        copied = "(COALESCE(c.kind, '') = 'copy' AND COALESCE(c.status, '') = 'done')"
         sql = f"""
             SELECT f.root_id,
                    COUNT(*) AS files,
@@ -705,9 +716,16 @@ class Database:
                              OR (c.kind = 'copy' AND c.status = 'done') THEN 1 ELSE 0 END) AS ready,
                    SUM(CASE WHEN j.status IN ('queued','running') OR c.status IN ('queued','running')
                             THEN 1 ELSE 0 END) AS queued,
-                   SUM(CASE WHEN (j.status = 'failed' OR (j.status = 'done' AND j.verify_status = 'failed'))
-                             AND NOT (COALESCE(c.kind, '') = 'copy' AND COALESCE(c.status, '') = 'done')
+                   SUM(CASE WHEN (COALESCE(j.status, '') = 'failed' OR (COALESCE(j.status, '') = 'done' AND COALESCE(j.verify_status, '') = 'failed')
+                                  OR (COALESCE(c.kind, '') = 'copy' AND COALESCE(c.status, '') = 'failed'))
+                             AND NOT {copied}
+                             AND NOT (COALESCE(j.status, '') = 'done' AND COALESCE(j.verify_status, '') = 'passed')
+                             AND COALESCE(j.status, '') NOT IN ('queued','running')
+                             AND COALESCE(c.status, '') NOT IN ('queued','running')
                             THEN 1 ELSE 0 END) AS problems,
+                   SUM(CASE WHEN j.status = 'done' AND COALESCE(j.verify_status, '') NOT IN ('passed','failed')
+                             AND NOT {copied} AND COALESCE(c.status, '') NOT IN ('queued','running')
+                            THEN 1 ELSE 0 END) AS to_verify,
                    COALESCE(SUM(CASE WHEN j.status = 'done' AND j.verify_status = 'passed'
                                      THEN f.size - j.out_size ELSE 0 END), 0) AS saved,
                    SUM(CASE WHEN {idle} AND f.recommendation IN ('skip','error') THEN 1 ELSE 0 END) AS to_copy,
