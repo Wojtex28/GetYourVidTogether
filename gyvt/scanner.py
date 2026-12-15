@@ -158,7 +158,9 @@ class Scanner:
                     break
 
         if not self._cancel.is_set():
-            removed = self.db.remove_missing(root_id, paths)
+            # Udział ponownie otwarty po zakończeniu: oryginały mogły zostać celowo usunięte – brak pliku na dysku
+            # nie znaczy wtedy, że nagranie zniknęło (jest w archiwum). Nie usuwamy go z pamięci aplikacji.
+            removed = 0 if self.db.was_closed(root_id) else self.db.remove_missing(root_id, paths)
             self._update(removed=removed)
             # Pliki odczytane wcześniej analizujemy ponownie z zapisanych danych –
             # dzięki temu zmiana progów w configu działa bez ponownego czytania dysku.

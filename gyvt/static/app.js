@@ -566,7 +566,7 @@ function gyvt() {
     activeShareList() { return this.shares.filter((s) => !s.closed); },
     closedShareList() { return this.shares.filter((s) => s.closed); },
     async reopenShare(s) {
-      if (!confirm(`Otworzyć ponownie udział "${s.path}"?\n\nZniknie oznaczenie „zakończony”. Jeśli oryginałów już nie ma, NIE skanuj go ponownie – skan usunąłby nagrania z pamięci aplikacji.`)) return;
+      if (!confirm(`Otworzyć ponownie udział "${s.path}"?\n\nZniknie oznaczenie „zakończony”. Możesz poprawić pojedyncze nagrania (np. wrzucić z powrotem oryginał i zakodować go ponownie), sprawdzić archiwum i zakończyć udział jeszcze raz. Nagrania, których oryginałów już nie ma, zostają w pamięci aplikacji (także po ponownym skanie), lista pozostałych plików z chwili zakończenia też.`)) return;
       try {
         await api("POST", `/api/shares/${s.id}/reopen`);
         await this.loadRoots();

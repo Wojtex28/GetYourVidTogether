@@ -1,5 +1,15 @@
 # Zmiany
 
+## v0.11.1 – 2026-12-15
+### Naprawione
+- Poprawianie **zakończonego** udziału, którego oryginały są już usunięte („Otwórz ponownie”):
+  - lista pozostałych plików z chwili zakończenia nie jest już kasowana przy ponownym otwarciu – sprawdzenie
+    i ponowne zakończenie z niej korzystają (wcześniej po usunięciu oryginałów przepadała);
+  - ponowny skan takiego udziału nie usuwa z pamięci nagrań, których oryginałów nie ma (są w archiwum);
+  - „Usuń z listy (brak oryginału)” usuwa tylko nagrania, których jeszcze nie ma w archiwum.
+  Test: zakończenie → usunięcie oryginałów → ponowne otwarcie → skan (3/3 zostają) → przywrócenie jednego oryginału
+  i ponowne kodowanie → sprawdzenie OK → ponowne zakończenie z zachowaną listą pozostałych plików.
+
 ## v0.11.0 – 2026-12-15
 ### Naprawione
 - **Wyniki ze „śmieciami” zamiast obrazu.** Uszkodzone klipy ShadowPlay (u Wojciecha: CS2, pierwsze ~40 s to losowe
