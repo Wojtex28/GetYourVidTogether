@@ -63,7 +63,7 @@ def output_size(f: dict, state: str) -> int:
     """Ile plik zajmuje (albo zajmie) w folderze docelowym."""
     if state == "ready" or state == "to_move":
         return int(f.get("job_out_size") or 0)
-    if state in ("copied", "to_copy"):
+    if state in ("copied", "to_copy", "copy_failed"):
         return int(f.get("size") or 0)
     return int(f.get("sample_est_size") or f.get("est_size") or f.get("size") or 0)
 
@@ -170,7 +170,7 @@ def preview(root: dict, files: list[dict], suffix: str = "") -> dict[str, Any]:
         ext = Path(f.get("job_output") or "x.mp4").suffix.lstrip(".") or "mp4"
         return str(output_path(out_dir, root["path"], f["rel_path"], ext, suffix))
 
-    attention = {k: len(groups[k]) for k in ("verify_failed", "encode_failed", "copy_failed", "missing", "needs_verify")}
+    attention = {k: len(groups[k]) for k in ("verify_failed", "encode_failed", "copy_failed", "missing")}
     return {
         "root_id": root["id"],
         "root": root["path"],

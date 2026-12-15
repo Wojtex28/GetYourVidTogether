@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -556,6 +556,7 @@ def shares():
                     "queued": int(st.get("queued") or 0), "problems": int(st.get("problems") or 0),
                     "saved": int(st.get("saved") or 0), "output": output,
                     "to_copy": int(st.get("to_copy") or 0), "pending": int(st.get("pending") or 0),
+                    "to_verify": int(st.get("to_verify") or 0),
                     "to_copy_size": int(st.get("to_copy_size") or 0),
                     "no_gain": int(st.get("no_gain") or 0), "no_gain_extra": int(st.get("no_gain_extra") or 0),
                     "validated_at": v.get("checked_at"), "validated_ok": v.get("ok_all"),

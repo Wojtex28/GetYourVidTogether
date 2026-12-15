@@ -512,16 +512,21 @@ function gyvt() {
       if (this.archCount("needs_verify")) parts.push(`${this.archCount("needs_verify")} weryfikacji`);
       if (parts.length) return "Do zrobienia w tym udziale: " + parts.join(", ") + ". Przed dodaniem do kolejki zobaczysz listę plików.";
       if (this.arch.complete) return "Archiwum jest kompletne – nie ma nic do zrobienia.";
-      if (this.archCount("pending") || this.archCount("in_progress"))
+      const attention = this.arch.states.filter((x) => x.group === "attention").reduce((a, x) => a + x.count, 0);
+      const waiting = this.archCount("pending") || this.archCount("in_progress");
+      if (attention)
+        return `${attention} nagrań wymaga Twojej decyzji – zobacz pozycje oznaczone „!” powyżej (przyciski po prawej).` +
+               (waiting ? " Reszta czeka na kompresję albo jest w trakcie." : "");
+      if (waiting)
         return "Reszta nagrań czeka na kompresję albo jest w trakcie – archiwum dokończy się samo, gdy kolejka je przetworzy.";
-      return "Nic do zrobienia automatycznie – sprawdź pozycje oznaczone „!” powyżej.";
+      return "Nic do zrobienia automatycznie.";
     },
 
     // ---------------------------------------------------------------- okno „Sprawdź archiwum”
     async openCheck(share) {
       if (!share) return;
       this.check = { open: true, rootId: share.id, path: share.path, output: share.output, mode: "quick", status: null,
-                     result: null, error: "", closing: false, busy: false };
+                     result: null, error: "", closing: false, busy: false, changed: [] };
       try {
         const st = await api("GET", "/api/validate/status");
         if (st.running) { this.check.status = st; if (st.root_id !== share.id) this.check.error = `Trwa sprawdzanie udziału ${st.root}.`; this.pollCheck(); }
@@ -626,9 +631,21 @@ function gyvt() {
         await this.afterCheckFix();
       } catch (e) { this.notify(e.message, "bad"); }
     },
+    async checkRecopy() {
+      const ids = this.checkGroup("broken").filter((p) => p.job_kind === "copy").map((p) => p.file_id);
+      if (!ids.length) return;
+      if (!confirm(`Skopiować ${ids.length} oryginałów do archiwum jeszcze raz?\n\nUszkodzona kopia w folderze docelowym ` +
+                   "zostanie zastąpiona. Oryginały nie są ruszane.")) return;
+      try {
+        const r = await api("POST", "/api/queue/add", { file_ids: ids, kind: "copy", force: true });
+        this.notify(`Do skopiowania: ${r.added}. Uruchom kolejkę, potem „Sprawdź ponownie”.`);
+        await this.pollQueue();
+        await this.refreshCheckChanged();
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
     async checkReencode() {
       const ids = this.checkGroup("broken").filter((p) => p.job_kind === "encode").map((p) => p.file_id);
-      if (!ids.length) { this.notify("To są kopie bez zmian – usuń je ręcznie z folderu docelowego i użyj „Dokończ archiwum…”.", "warn"); return; }
+      if (!ids.length) return;
       if (!confirm(`Dodać ${ids.length} nagrań do kolejki kompresji jeszcze raz?\n\nOryginały nie są ruszane. Po kodowaniu uruchom sprawdzanie ponownie.`)) return;
       try {
         const r = await api("POST", "/api/queue/add", { file_ids: ids, kind: "encode", force: true });
