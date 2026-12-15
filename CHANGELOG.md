@@ -11,6 +11,8 @@
   rozdzielczości), a gdy to nie pomoże – czytelny komunikat z podpowiedzią „Kopiuj bez zmian”.
 - „Do kolejki kompresji” pomija pliki „Bez zysku”, które mają już w archiwum kopię oryginału (ponownie: „Koduj ponownie”).
 - Napis „Kolejka/udział zakończony” znika po dodaniu nowych zadań.
+- Gdy w kolejce czekały same kopie (np. po „Dokończ archiwum…”), Kolejka pokazywała „Kolejka pusta” i wyszarzony
+  Start – nie dało się ich uruchomić. Teraz kopie/przeniesienia/weryfikacje są liczone (`queue_stats.queued_other`).
 
 ## v0.10.5 – 2026-12-14
 ### Naprawione

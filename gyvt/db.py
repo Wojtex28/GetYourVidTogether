@@ -543,8 +543,13 @@ class Database:
                    JOIN files f ON f.id=j.file_id WHERE j.kind='encode' AND j.status='done'
                    AND j.id = (SELECT MAX(id) FROM jobs WHERE file_id = j.file_id AND kind = 'encode')""" + scope,
                 args).fetchone()
+            # pozostałe zadania (kopie, przeniesienia, weryfikacje) – też trzeba móc je uruchomić
+            other = self._conn.execute(
+                "SELECT COUNT(*) FROM jobs j JOIN files f ON f.id=j.file_id "
+                "WHERE j.kind IN ('copy','move','verify') AND j.status='queued'" + scope, args).fetchone()[0]
         return {
             "counts": counts,
+            "queued_other": other,
             "verified": verify.get("passed", 0),
             "unverified": verify.get("none", 0),
             "verify_failed": verify.get("failed", 0),
