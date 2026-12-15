@@ -1,5 +1,15 @@
 # Zmiany
 
+## v0.10.7 – 2026-12-15
+### Naprawione
+- **Pętla „Skopiuj bez zmian” → sprawdzenie → dalej „Kodowanie nieudane”.** Gdy kopia oryginału się nie udała
+  (np. w archiwum leży już inny plik o tej nazwie), plik dalej figurował jako „Kodowanie nieudane”, a powód błędu
+  kopii był widoczny tylko w Kolejce. Teraz w Archiwum docelowym jest osobna pozycja „Kopiowanie nieudane” z powodem
+  przy nazwie pliku i przyciskiem „Skopiuj ponownie”; przy nieudanych kodowaniach też widać powód.
+- „Skopiuj bez zmian” działa także dla plików, których ffprobe nie odczytał (wcześniej przycisk nic nie robił,
+  bez komunikatu) i gdy lista nagrań nie była wczytana. Gdy nic nie da się dodać – jest komunikat.
+- Kopię oryginału można dodać ponownie, gdy poprzednia była „gotowa”, ale pliku w archiwum już nie ma.
+
 ## v0.10.6 – 2026-12-15
 ### Naprawione
 - **Jeden uszkodzony plik zatrzymywał całą kolejkę** („Enkoder av1_nvenc nie uruchomił się – kolejka wstrzymana”).

@@ -25,6 +25,7 @@ STATES: dict[str, dict[str, Any]] = {
     "needs_verify":  {"label": "Zakodowane, czekają na weryfikację", "group": "attention"},
     "verify_failed": {"label": "Weryfikacja nieudana – do ponownego kodowania", "group": "attention"},
     "encode_failed": {"label": "Kodowanie nieudane", "group": "attention"},
+    "copy_failed":   {"label": "Kopiowanie nieudane", "group": "attention"},
     "missing":       {"label": "Wynik zniknął z folderu docelowego", "group": "attention"},
     "pending":       {"label": "Czekają na kompresję", "group": "pending"},
 }
@@ -49,6 +50,8 @@ def classify(f: dict, out_dir: str) -> str:
         out = f.get("archive_output")
         if out and os.path.exists(out):
             return "copied"
+    if f.get("archive_kind") == "copy" and f.get("archive_status") == "failed":
+        return "copy_failed"
     if f.get("job_status") == "failed":
         return "verify_failed" if f.get("verify_status") == "failed" else "encode_failed"
     if f.get("recommendation") in ("skip", "error"):
@@ -77,7 +80,10 @@ def plan(root: dict, files: list[dict]) -> dict[str, Any]:
         s["source_size"] += int(f.get("size") or 0)
         s["output_size"] += output_size(f, st)
         if len(s["examples"]) < 5:
-            s["examples"].append(f["rel_path"])
+            # przy nieudanych – od razu powód, żeby nie trzeba było szukać w Kolejce
+            why = (f.get("archive_error") if st == "copy_failed"
+                   else f.get("job_error") if st in ("encode_failed", "verify_failed") else None)
+            s["examples"].append(f["rel_path"] + (f" – {why}" if why else ""))
     total = len(files)
     done = summary["ready"]["count"] + summary["copied"]["count"]
     legacy = os.path.join(root["path"], STAGING_DIR_NAME)
