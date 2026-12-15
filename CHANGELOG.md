@@ -1,5 +1,17 @@
 # Zmiany
 
+## v0.10.6 – 2026-12-15
+### Naprawione
+- **Jeden uszkodzony plik zatrzymywał całą kolejkę** („Enkoder av1_nvenc nie uruchomił się – kolejka wstrzymana”).
+  U Wojciecha: klip CS2, z którego dekoder zwraca klatki o zbyt małym rozmiarze → NVENC „Frame dimensions are less
+  than the minimum supported value”. Teraz po „Error while opening encoder” aplikacja robi szybki test enkodera
+  na obrazie testowym (`diagnostics.encoder_works`): działa → błąd dotyczy tylko tego pliku, kolejka idzie dalej;
+  nie działa → kolejka wstrzymana jak dotąd.
+- Klatki o zbyt małym rozmiarze: druga próba w stałym rozmiarze z nagłówka oryginału (jak przy zmianie
+  rozdzielczości), a gdy to nie pomoże – czytelny komunikat z podpowiedzią „Kopiuj bez zmian”.
+- „Do kolejki kompresji” pomija pliki „Bez zysku”, które mają już w archiwum kopię oryginału (ponownie: „Koduj ponownie”).
+- Napis „Kolejka/udział zakończony” znika po dodaniu nowych zadań.
+
 ## v0.10.5 – 2026-12-14
 ### Naprawione
 - **Pliki po kompresji potrafiły być większe od oryginału** (u Wojciecha klipy Battlefield 6: udział urósł o 2,4 GB).
