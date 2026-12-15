@@ -199,9 +199,17 @@ class Database:
                                (time.time(), json.dumps(summary, ensure_ascii=False), root_id))
             self._conn.commit()
 
+    def was_closed(self, root_id: int) -> bool:
+        """Udział był kiedyś zakończony (ma zapamiętaną listę z chwili zakończenia) – oryginały mogą nie istnieć."""
+        with self._lock:
+            row = self._conn.execute("SELECT closed_json FROM roots WHERE id=?", (root_id,)).fetchone()
+        return bool(row and row[0])
+
     def reopen_root(self, root_id: int) -> None:
         with self._lock:
-            self._conn.execute("UPDATE roots SET closed_at=NULL, closed_json=NULL WHERE id=?", (root_id,))
+            # closed_json zostaje: to lista pozostałych plików z chwili zakończenia – po usunięciu oryginałów
+            # jest jedynym źródłem tej wiedzy (ponowne sprawdzenie i zakończenie z niej korzystają)
+            self._conn.execute("UPDATE roots SET closed_at=NULL WHERE id=?", (root_id,))
             self._conn.commit()
 
     def root_activity(self, root_id: int) -> dict:
@@ -252,12 +260,12 @@ class Database:
         norm = os.path.normcase(os.path.abspath(path))
         return any(os.path.normcase(os.path.abspath(r[0])) == norm for r in rows)
 
-    def forget_missing_originals(self, root_id: int) -> list[str]:
+    def forget_missing_originals(self, root_id: int, keep: set[int] | None = None) -> list[str]:
         """Usuwa z listy (tylko z bazy!) nagrania udziału, których oryginału nie ma już na dysku –
         to samo, co robi ponowny skan, ale bez czytania całego udziału. Na dysku nic nie jest zmieniane."""
         with self._lock:
             rows = self._conn.execute("SELECT id, path, rel_path FROM files WHERE root_id=?", (root_id,)).fetchall()
-        gone = [r for r in rows if not os.path.exists(r["path"])]
+        gone = [r for r in rows if r["id"] not in (keep or set()) and not os.path.exists(r["path"])]
         if gone:
             with self._lock:
                 self._conn.executemany("DELETE FROM files WHERE id=?", [(r["id"],) for r in gone])

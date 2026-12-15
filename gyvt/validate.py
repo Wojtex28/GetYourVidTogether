@@ -198,11 +198,14 @@ class ShareValidator:
                                  "new_videos": []}
         if self.cfg is not None:
             self._set(done=len(files), phase="Sprawdzam pozostałe pliki i foldery…", current="")
-            closed = json.loads(root.get("closed_json") or "null") if root.get("closed_at") else None
-            if closed is not None:  # zakończony udział: porównujemy z listą z chwili zakończenia
+            closed = json.loads(root.get("closed_json") or "null")
+            if closed is not None and root.get("closed_at"):  # zakończony udział: lista z chwili zakończenia
                 ep = extras.plan_from_snapshot(out_dir, closed.get("extras") or {})
             else:
                 ep = extras.plan(root, files, self.cfg, self.db.list_roots())
+                if closed is not None and ep["total"] == 0:
+                    # ponownie otwarty udział bez oryginałów – pozostałe pliki znamy z listy z chwili zakończenia
+                    ep = extras.plan_from_snapshot(out_dir, closed.get("extras") or {})
             for it in ep["done_items"] + ep["conflicts"]:
                 expected[_key(it["target"])] = -1
             other = {

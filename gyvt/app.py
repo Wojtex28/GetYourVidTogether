@@ -447,7 +447,11 @@ def share_forget_missing(root_id: int):
     root = _root_or_404(root_id)
     if root.get("closed_at"):
         raise HTTPException(409, "Ten udział jest zakończony – jego oryginały mogą być usunięte celowo")
-    removed = db.forget_missing_originals(root_id)
+    # tylko nagrania, których jeszcze nie ma w archiwum – gotowe zostają (w ponownie otwartym udziale
+    # oryginałów może nie być celowo)
+    out_dir = resolve_output_dir(root["path"], root.get("output_dir"))
+    keep = {f["id"] for f in db.list_files(root_id) if archive.classify(f, out_dir) in ("ready", "copied")}
+    removed = db.forget_missing_originals(root_id, keep)
     return {"removed": len(removed), "files": removed[:50]}
 
 
@@ -612,6 +616,7 @@ def share_close(root_id: int, req: CloseRequest):
 
     ep = extras.plan(root, files, cfg, db.list_roots())
     walk = extras.walk_share(root, files, cfg, db.list_roots())
+    prev = json.loads(root.get("closed_json") or "null")  # udział był już raz zakończony (ponownie otwarty)
     orig_size = sum(int(f.get("size") or 0) for f in files)
     arch_size = sum(archive.output_size(f, st) for f, st in zip(files, states))
     summary = {
@@ -621,6 +626,10 @@ def share_close(root_id: int, req: CloseRequest):
         "dirs": len(walk["dirs"]), "output": out_dir, "validated_deep": bool(v.get("deep")),
         "validated_at": v["checked_at"], "extras": extras.snapshot(ep, walk["dirs"]),
     }
+    if prev and ep["total"] == 0:  # oryginałów już nie ma – zostaje lista pozostałych plików z poprzedniego zakończenia
+        for k in ("extras_count", "extras_size", "dirs", "extras"):
+            if k in prev:
+                summary[k] = prev[k]
     report_path = os.path.join(out_dir, "_gyvt_raport.csv")
     try:
         with open(report_path, "w", encoding="utf-8", newline="") as fh:
