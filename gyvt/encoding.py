@@ -183,6 +183,24 @@ def choose_container(probe: dict, src_path: str, setting: str) -> tuple[str, str
     return "mp4", None
 
 
+# Nagłówki strumienia (SPS/PPS, w HEVC też VPS) wewnątrz danych obrazu. W MP4/MOV prawdziwe nagłówki są w opisie
+# ścieżki (avcC/hvcC), więc wewnątrz strumienia można je pominąć – a w uszkodzonych klipach ShadowPlay losowe bajty
+# udają takie nagłówki i nadpisują prawdziwe (cała dalsza część dekodowała się jako śmieci).
+_PARAM_SET_TYPES = {"h264": "7|8", "hevc": "32|33|34"}
+PARAMSET_ERR_RE = re.compile(r"sps_id \d+ out of range|non-existing PPS|crop values invalid|"
+                             r"PPS id out of range|SPS id out of range|VPS \d+ does not exist", re.I)
+
+
+def param_set_types(probe: dict) -> str | None:
+    """Typy NAL do pominięcia, jeśli oryginał ma nagłówki w opisie ścieżki (MP4/MOV z H.264/HEVC), inaczej None."""
+    fmt = ((probe.get("format") or {}).get("format_name") or "")
+    if not any(k in fmt for k in ("mp4", "mov")):
+        return None
+    video = next((s for s in probe.get("streams") or [] if s.get("codec_type") == "video"
+                  and not (s.get("disposition") or {}).get("attached_pic")), None)
+    return _PARAM_SET_TYPES.get((video or {}).get("codec_name") or "")
+
+
 def build_command(
     ffmpeg: str,
     src: str,
@@ -197,6 +215,7 @@ def build_command(
     sample: tuple[float, float] | None = None,
     creation_time: str | None = None,
     fixed_size: tuple[int, int] | None = None,
+    strip_param_sets: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Zwraca (argumenty, uwagi). `sample` = (start, długość) dla próbnego fragmentu.
     `fixed_size` = (szer., wys.) – stały rozmiar wyniku dla nagrań, w których rozdzielczość zmienia się w trakcie
@@ -218,6 +237,9 @@ def build_command(
     # Bez automatycznego obracania: uszkodzone klatki potrafią nieść fałszywą informację o obrocie obrazu
     # (SEI/display matrix) – ffmpeg wstawiał wtedy w połowie pliku filtr rotate/transpose, który się wysypywał
     # albo zmieniał wymiary obrazu (NVENC tego nie obsługuje). Nagrania z gier nigdy nie wymagają obrotu.
+    types = param_set_types(probe) if strip_param_sets else None
+    if types:  # pomiń nagłówki wewnątrz strumienia – zostają prawdziwe z opisu ścieżki
+        cmd += ["-bsf:v", f"filter_units=remove_types={types}"]
     cmd += ["-noautorotate", "-i", src]
 
     maps = ["-map", f"0:{video['index']}"]

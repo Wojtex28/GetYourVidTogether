@@ -40,7 +40,7 @@ backup.start_scheduler()
 scanner = Scanner(db, cfg)
 diagnostics = Diagnostics(cfg, DATA_DIR / "diagnostics.json")
 encode_queue = EncodeQueue(db, cfg, diagnostics, SAMPLES_DIR)
-validator = validate.ShareValidator(db, lambda: find_binaries(cfg).ffprobe, cfg)
+validator = validate.ShareValidator(db, lambda: find_binaries(cfg).ffprobe, cfg, lambda: find_binaries(cfg).ffmpeg)
 extras_copier = extras.ExtrasCopier()
 
 _calib_lock = threading.Lock()
@@ -142,6 +142,7 @@ class CompleteRequest(BaseModel):
 
 class ValidateRequest(BaseModel):
     deep: bool = False  # dokładne: ffprobe każdego wyniku (długość, ścieżki) – wolniejsze
+    visual: bool = False  # obraz: dokładne + porównanie kilku klatek każdego wyniku z oryginałem – najwolniejsze
 
 
 class FileIdsRequest(BaseModel):
@@ -647,7 +648,7 @@ def share_validate(root_id: int, req: ValidateRequest):
     if not os.path.isdir(resolve_output_dir(root["path"], root.get("output_dir"))):
         raise HTTPException(400, "Folder docelowy nie jest teraz dostępny")
     try:
-        return validator.start(root, req.deep)
+        return validator.start(root, req.deep, req.visual)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc))
 

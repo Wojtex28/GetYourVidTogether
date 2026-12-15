@@ -9,6 +9,8 @@ const ENC_INFO = {
 };
 // Wynik kompresji większy (albo prawie taki) jak oryginał – zamiast niego kopia oryginału (encode_queue.NO_GAIN_PREFIX)
 const isNoGain = (err) => (err || "").startsWith("Kompresja nic nie dała");
+// Obraz wyniku nie zgadzał się z oryginałem – zamiast niego kopia oryginału (encode_queue.VISUAL_FAIL_PREFIX)
+const isVisualFail = (err) => (err || "").startsWith("Obraz po kompresji nie zgadzał się");
 const JOB_LABELS = { queued: "W kolejce", running: "Kodowanie", done: "Zakodowany", failed: "Błąd", cancelled: "Przerwany" };
 const FALLBACK_ENCODERS = [
   { name: "libsvtav1", codec: "AV1", hw: "CPU" }, { name: "av1_nvenc", codec: "AV1", hw: "NVIDIA" },
@@ -533,7 +535,7 @@ function gyvt() {
         const r = await api("GET", `/api/shares/${share.id}/validation`);
         this.check.result = r.result;
         this.check.changed = r.changed_file_ids || [];
-        if (r.result) this.check.mode = r.result.deep ? "deep" : "quick";
+        if (r.result) this.check.mode = r.result.visual ? "visual" : r.result.deep ? "deep" : "quick";
       } catch (e) { this.check.error = e.message; }
     },
     closeCheck() { this.check.open = false; },
@@ -575,7 +577,8 @@ function gyvt() {
     async startCheck() {
       this.check.error = "";
       try {
-        this.check.status = await api("POST", `/api/shares/${this.check.rootId}/validate`, { deep: this.check.mode === "deep" });
+        this.check.status = await api("POST", `/api/shares/${this.check.rootId}/validate`, { deep: this.check.mode !== "quick",
+                                                                                                  visual: this.check.mode === "visual" });
         this.pollCheck();
       } catch (e) { this.check.error = e.message; }
     },
@@ -629,6 +632,18 @@ function gyvt() {
         this.check.result = r.result;
         this.notify(`Poprawiono daty: ${r.fixed}.`);
         await this.afterCheckFix();
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
+    async checkUseOriginals() {
+      const ids = this.checkGroup("broken").filter((p) => p.kind === "visual").map((p) => p.file_id);
+      if (!ids.length) return;
+      if (!confirm(`Zastąpić ${ids.length} wyników oryginałami?\n\nDo archiwum trafią oryginały bez zmian; wynik ` +
+                   "z niezgodnym obrazem zostanie usunięty z folderu docelowego dopiero po udanej kopii. Oryginałów nic nie zmienia.")) return;
+      try {
+        const r = await api("POST", "/api/queue/add", { file_ids: ids, kind: "copy", force: true });
+        this.notify(`Do skopiowania: ${r.added}. Uruchom kolejkę, potem „Sprawdź ponownie”.`);
+        await this.pollQueue();
+        await this.refreshCheckChanged();
       } catch (e) { this.notify(e.message, "bad"); }
     },
     async checkRecopy() {
@@ -755,6 +770,7 @@ function gyvt() {
       if (c.kind === "move") return "PRZENOSZENIE";
       if (c.phase === "verify-source") return "SPRAWDZAM AUDIO ORYGINAŁU";
       if (c.phase === "audio-repair") return "NAPRAWIAM DŹWIĘK";
+      if (c.phase === "visual") return "PORÓWNUJĘ OBRAZ";
       return c.phase === "verify" ? "WERYFIKACJA" : "KODOWANIE";
     },
 
@@ -990,6 +1006,7 @@ function gyvt() {
       if (f.archive_kind === "copy" && ["queued", "running"].includes(f.archive_status)) return "Do skopiowania";
       if (f.status === "failed" && f.verify_status === "failed") return "Weryfikacja ✗";
       if (f.status === "cancelled" && isNoGain(f.job_error)) return "Bez zysku";
+      if (f.status === "cancelled" && isVisualFail(f.job_error)) return "Obraz niezgodny";
       return JOB_LABELS[f.status] || "";
     },
     jobClass(f) {
@@ -1015,6 +1032,7 @@ function gyvt() {
         return j.verify_status === "passed" ? "Gotowy ✓" : (j.verify_status === "failed" ? "Weryfikacja ✗" : "Do weryfikacji");
       }
       if (j.status === "cancelled" && isNoGain(j.error)) return "Bez zysku";
+      if (j.status === "cancelled" && isVisualFail(j.error)) return "Obraz niezgodny → kopia";
       return JOB_LABELS[j.status] || j.status;
     },
     jobRowClass(j) {
