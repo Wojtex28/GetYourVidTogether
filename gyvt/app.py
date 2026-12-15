@@ -440,6 +440,16 @@ def share_no_gain(root_id: int):
     return {"files": db.no_gain_files(root_id)}
 
 
+@app.post("/api/shares/{root_id}/forget-missing")
+def share_forget_missing(root_id: int):
+    """Nagrania, których oryginał usunięto z dysku, znikają z listy udziału (pliki na dysku bez zmian)."""
+    root = _root_or_404(root_id)
+    if root.get("closed_at"):
+        raise HTTPException(409, "Ten udział jest zakończony – jego oryginały mogą być usunięte celowo")
+    removed = db.forget_missing_originals(root_id)
+    return {"removed": len(removed), "files": removed[:50]}
+
+
 @app.post("/api/shares/{root_id}/no-gain")
 def share_no_gain_fix(root_id: int):
     """Wyniki większe od oryginału → kopia oryginału do archiwum; wynik kompresji jest usuwany dopiero po udanej kopii."""

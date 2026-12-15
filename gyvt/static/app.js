@@ -876,6 +876,18 @@ function gyvt() {
         this.notify(r.added ? "Oryginał trafi do archiwum bez zmian." : "Ten plik już jest kopiowany albo skopiowany.");
       } catch (e) { this.notify(e.message, "bad"); }
     },
+    async forgetMissing() {
+      if (!confirm("Usunąć z listy nagrania, których oryginału nie ma już na dysku?\n\n" +
+                   "To zmienia tylko listę w aplikacji (jak ponowny skan). Żaden plik na dysku nie zostanie ruszony.")) return;
+      try {
+        const r = await api("POST", `/api/shares/${this.rootId}/forget-missing`);
+        this.notify(r.removed ? `Usunięto z listy: ${r.removed} (${r.files.join(", ")})`
+                              : "Wszystkie oryginały są na dysku – nic nie usunięto z listy.", r.removed ? "" : "bad");
+        this.files = await api("GET", "/api/files?root_id=" + this.rootId);
+        await this.loadArchive();
+        this.loadShares();
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
     async fixNoGain(share) {
       let files = [];
       try { files = (await api("GET", `/api/shares/${share.id}/no-gain`)).files || []; }

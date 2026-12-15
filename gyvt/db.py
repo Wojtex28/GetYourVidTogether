@@ -243,6 +243,18 @@ class Database:
             ).fetchall()
         return {r["path"]: (r["size"], r["mtime"], r["probe_ok"]) for r in rows}
 
+    def forget_missing_originals(self, root_id: int) -> list[str]:
+        """Usuwa z listy (tylko z bazy!) nagrania udziału, których oryginału nie ma już na dysku –
+        to samo, co robi ponowny skan, ale bez czytania całego udziału. Na dysku nic nie jest zmieniane."""
+        with self._lock:
+            rows = self._conn.execute("SELECT id, path, rel_path FROM files WHERE root_id=?", (root_id,)).fetchall()
+        gone = [r for r in rows if not os.path.exists(r["path"])]
+        if gone:
+            with self._lock:
+                self._conn.executemany("DELETE FROM files WHERE id=?", [(r["id"],) for r in gone])
+                self._conn.commit()
+        return [r["rel_path"] for r in gone]
+
     def remove_missing(self, root_id: int, present: Iterable[str]) -> int:
         present = set(present)
         with self._lock:

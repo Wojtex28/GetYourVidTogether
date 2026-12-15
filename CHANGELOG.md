@@ -1,5 +1,11 @@
 # Zmiany
 
+## v0.10.9 – 2026-12-15
+### Dodane
+- Archiwum docelowe: przy „Kopiowanie nieudane – Plik źródłowy nie istnieje” przycisk **„Usuń z listy (brak oryginału)”**
+  (`/api/shares/{id}/forget-missing`) – nagrania, których oryginał usunięto z dysku, znikają z listy udziału bez
+  ponownego skanu. Zmienia tylko bazę aplikacji, żaden plik na dysku nie jest ruszany.
+
 ## v0.10.8 – 2026-12-15
 ### Naprawione
 - Okno „Dokończ archiwum…” nie pokazywało plików z nieudanym kopiowaniem (i czekających na weryfikację) – wyglądało,
