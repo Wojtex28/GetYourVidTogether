@@ -622,11 +622,12 @@ class Database:
             return [r[0] for r in self._conn.execute(
                 "SELECT output_dir FROM roots WHERE output_dir IS NOT NULL").fetchall()]
 
-    def latest_job(self, file_id: int, kinds: tuple[str, ...]) -> dict | None:
+    def latest_job(self, file_id: int, kinds: tuple[str, ...], status: str | None = None) -> dict | None:
         with self._lock:
             row = self._conn.execute(
                 f"SELECT * FROM jobs WHERE file_id=? AND kind IN ({','.join('?' * len(kinds))}) "
-                "ORDER BY id DESC LIMIT 1", (file_id, *kinds)).fetchone()
+                + ("AND status=? " if status else "") + "ORDER BY id DESC LIMIT 1",
+                (file_id, *kinds, *([status] if status else []))).fetchone()
         return dict(row) if row else None
 
     def no_gain_files(self, root_id: int) -> list[dict]:
