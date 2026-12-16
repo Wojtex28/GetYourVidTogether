@@ -1,5 +1,11 @@
 # Zmiany
 
+## v0.11.2 – 2026-12-16
+### Naprawione
+- Ponowne kodowanie pliku, który miał już wynik w archiwum: gdy nowe kodowanie się nie udało (obraz niezgodny / bez
+  zysku) i do archiwum trafiła kopia oryginału, **stary wynik `…_av1.mp4` zostawał obok kopii**. Kopia oryginału
+  zastępuje teraz ostatni *gotowy* wynik (`latest_job(..., status="done")`), a nie ostatnie zadanie kodowania.
+
 ## v0.11.1 – 2026-12-15
 ### Naprawione
 - Poprawianie **zakończonego** udziału, którego oryginały są już usunięte („Otwórz ponownie”):

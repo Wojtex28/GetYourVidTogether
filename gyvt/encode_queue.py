@@ -1104,8 +1104,10 @@ class EncodeQueue:
 
     def _superseded_encode(self, f: dict, out_dir: str) -> dict | None:
         """Gotowy wynik kompresji tego pliku w folderze docelowym (zastąpi go kopia oryginału)."""
-        enc = self.db.latest_job(f["id"], ("encode",))
-        if not enc or enc["status"] != "done" or not enc.get("output_path"):
+        # ostatni *gotowy* wynik – nie ostatnie zadanie: ponowne kodowanie, które się nie udało (obraz niezgodny,
+        # bez zysku), jest nowsze, a stary wynik dalej leży w archiwum i ma zniknąć po skopiowaniu oryginału
+        enc = self.db.latest_job(f["id"], ("encode",), status="done")
+        if not enc or not enc.get("output_path") or not os.path.exists(enc["output_path"]):
             return None
         out = enc["output_path"]
         if same_file(out, f["path"]) or not is_inside(out, out_dir):
