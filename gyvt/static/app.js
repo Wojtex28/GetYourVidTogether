@@ -950,6 +950,13 @@ function gyvt() {
         this.notify(`Do skopiowania bez zmian: ${r.added}` + (this.queue.running ? "" : ". Kliknij Start."));
       } catch (e) { this.notify(e.message, "bad"); }
     },
+    async retryCpuNoGain() {
+      try {
+        const r = await api("POST", "/api/queue/retry-cpu-no-gain" + (this.queueScoped() ? "?root_id=" + this.rootId : ""));
+        await this.pollQueue();
+        this.notify(`Ponownie w kolejce: ${r.added}` + (this.queue.running ? "" : ". Kliknij Start."));
+      } catch (e) { this.notify(e.message, "bad"); }
+    },
     async retryFailed() {
       try {
         const r = await api("POST", "/api/queue/retry-failed");

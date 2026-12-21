@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import threading
+import time
 
 from . import __version__, analyzer, archive, backup, calibration, extras, validate
 from .config import DATA_DIR, load_config
@@ -99,6 +100,9 @@ def _fix_existing_dates() -> None:
 
 
 threading.Thread(target=_fix_existing_dates, daemon=True).start()
+
+if not db.get_settings().get("svt_cap_fixed_at"):  # v0.11.3: starsze „Bez zysku” z procesora można ponowić
+    db.set_settings({"svt_cap_fixed_at": time.time()})
 
 app = FastAPI(title="GetYourVidTogether", version=__version__)
 
@@ -470,6 +474,16 @@ def share_no_gain_fix(root_id: int):
 @app.post("/api/queue/retry-failed")
 def queue_retry_failed():
     return {"retried": encode_queue.retry_failed()}
+
+
+@app.post("/api/queue/retry-cpu-no-gain")
+def queue_retry_cpu_no_gain(root_id: int | None = None):
+    """„Bez zysku” z procesora sprzed v0.11.3 → ponowne kodowanie; czekające kopie oryginałów są wycofywane."""
+    ids = db.cpu_no_gain_ids(root_id)
+    db.cancel_queued_copies(ids)
+    res = db.add_jobs(ids, "encode", force=True)
+    encode_queue.notify_added(ids)
+    return res
 
 
 @app.post("/api/queue/clear")
