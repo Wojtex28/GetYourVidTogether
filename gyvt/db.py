@@ -584,7 +584,6 @@ class Database:
         return {
             "counts": counts,
             "queued_other": other,
-            "cpu_no_gain": len(self.cpu_no_gain_ids(root_id)),
             "verified": verify.get("passed", 0),
             "unverified": verify.get("none", 0),
             "verify_failed": verify.get("failed", 0),
@@ -594,30 +593,6 @@ class Database:
             "done_source_size": saved[0],
             "done_output_size": saved[1],
         }
-
-    def cpu_no_gain_ids(self, root_id: int | None = None) -> list[int]:
-        """Pliki „Bez zysku” z procesora sprzed v0.11.3 (za luźny limit bitrate'u SVT-AV1) – warto zakodować ponownie.
-        Nowsze „Bez zysku” są prawdziwe, więc ich nie proponujemy."""
-        before = self.get_settings().get("svt_cap_fixed_at")
-        if not before:
-            return []
-        scope, args = (" AND f.root_id=?", (root_id,)) if root_id is not None else ("", ())
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT f.id FROM jobs j JOIN files f ON f.id=j.file_id JOIN roots r ON r.id=f.root_id "
-                "WHERE j.kind='encode' AND j.status='cancelled' AND j.encoder='libsvtav1' "
-                "AND j.error LIKE 'Kompresja nic nie dała%' AND j.finished_at < ? AND r.closed_at IS NULL "
-                "AND j.id = (SELECT MAX(id) FROM jobs WHERE file_id=j.file_id AND kind='encode') "
-                "AND NOT EXISTS (SELECT 1 FROM jobs c WHERE c.file_id=f.id AND c.kind='copy' AND c.status='running')"
-                + scope + " ORDER BY j.id", (before, *args)).fetchall()
-        return [r[0] for r in rows]
-
-    def cancel_queued_copies(self, file_ids: list[int]) -> None:
-        with self._lock:
-            self._conn.executemany(
-                "UPDATE jobs SET status='cancelled', error='Plik będzie kodowany ponownie' "
-                "WHERE file_id=? AND kind='copy' AND status='queued'", [(i,) for i in file_ids])
-            self._conn.commit()
 
     def clear_finished(self) -> int:
         """Usuwa z listy zadania przerwane/z błędem, próbki i zakończone weryfikacje.

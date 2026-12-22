@@ -4,8 +4,6 @@
 ### Naprawione
 - Trudne nagrania kodowane na procesorze kończyły jako „Bez zysku”: SVT-AV1 przekracza zadany limit bitrate'u
   (limit 80% → wynik ok. 95% oryginału). Limit dla SVT-AV1 to teraz 65% (w teście wynik 79%). NVENC bez zmian.
-### Dodane
-- Kolejka: „Ponów „Bez zysku” z procesora” – ponawia pliki odrzucone przed tą wersją.
 
 ## v0.11.2 – 2026-12-16
 ### Naprawione

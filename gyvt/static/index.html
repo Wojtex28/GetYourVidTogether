@@ -889,9 +889,6 @@
           <button class="btn small" @click="tab = 'library'">+ Dodaj z Nagrań</button>
           <button class="btn small" x-show="queueStats().failed" @click="retryFailed()"
                   x-text="'Ponów wszystkie nieudane (' + queueStats().failed + ')'"></button>
-          <button class="btn small" x-show="qs().cpu_no_gain" @click="retryCpuNoGain()"
-                  title="Pliki odrzucone przez za luźny limit rozmiaru na procesorze (przed v0.11.3)"
-                  x-text="'Ponów „Bez zysku” z procesora (' + qs().cpu_no_gain + ')'"></button>
           <button class="btn small" x-show="queueStats(true).failed" @click="copyFailed()"
                   title="Dla uszkodzonych oryginałów: archiwum dostanie oryginał bez zmian zamiast wersji po kompresji"
                   x-text="'Skopiuj nieudane bez zmian (' + queueStats(true).failed + ')'"></button>
