@@ -76,15 +76,18 @@ def pix_fmt(encoder: str, ten_bit: bool) -> str:
 # (dym, cząsteczki, szum, artefakty starego H.264) – nagranie z niskim bitrate'em potrafiło po AV1 urosnąć.
 # Z limitem trudne fragmenty dostają co najwyżej tyle bitów, ile ten ułamek bitrate'u oryginału.
 MAX_RATE_FRACTION = 0.8
+# SVT-AV1 („capped CRF”) traktuje limit orientacyjnie: na trudnym materiale przekracza go o ok. 15–20%
+# (test: limit 80% → wynik 95% oryginału, 65% → 79%). NVENC trzyma się limitu.
+MAX_RATE_FRACTION_SVT = 0.65
 MAX_RATE_BUFFER_S = 2.0
 MAX_RATE_LIMIT = 100_000_000  # b/s – górna granica -maxrate w SVT-AV1 („must be between [0, 100000] kbps”)
 
 
-def rate_cap_args(info: dict) -> list[str]:
+def rate_cap_args(info: dict, fraction: float = MAX_RATE_FRACTION) -> list[str]:
     vbr = float(info.get("video_bitrate") or 0)
     if vbr <= 0:
         return []
-    cap = vbr * MAX_RATE_FRACTION
+    cap = vbr * fraction
     if cap > MAX_RATE_LIMIT:
         # nagrania o bardzo wysokim bitrate (np. OBS) i tak nie urosną; SVT-AV1 odrzuca limit powyżej 100 Mb/s
         return []
@@ -95,7 +98,7 @@ def video_args(encoder: str, info: dict, quality: str, ten_bit: bool, target_bpp
     h = int(info.get("height") or 1080)
     preset = QUALITY_PRESETS[quality]
     q = quality_value(encoder, h, quality)
-    cap = rate_cap_args(info)
+    cap = rate_cap_args(info, MAX_RATE_FRACTION_SVT if encoder == "libsvtav1" else MAX_RATE_FRACTION)
 
     if encoder == "libsvtav1":  # z -maxrate SVT-AV1 przechodzi w tryb „capped CRF”
         return ["-c:v", "libsvtav1", "-preset", str(preset["svt_preset"]), "-crf", str(q), *cap,
